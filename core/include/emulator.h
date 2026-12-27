@@ -1,0 +1,55 @@
+// C interface to the emulator core. One thread drives emu_run; the input, frame and audio
+// functions may be called from any thread.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#ifndef __clang__
+#define _Nullable
+#define _Nonnull
+#endif
+
+typedef struct Emulator Emulator;
+typedef enum { EMU_RUNNING = 0, EMU_FINISHED = 1, EMU_CRASHED = 2 } EmuStatus;
+
+enum {
+    EMU_A = 1 << 0, EMU_B = 1 << 1, EMU_X = 1 << 2, EMU_Y = 1 << 3, EMU_LSTICK = 1 << 4, EMU_RSTICK = 1 << 5,
+    EMU_L = 1 << 6, EMU_R = 1 << 7, EMU_ZL = 1 << 8, EMU_ZR = 1 << 9, EMU_PLUS = 1 << 10, EMU_MINUS = 1 << 11,
+    EMU_LEFT = 1 << 12, EMU_UP = 1 << 13, EMU_RIGHT = 1 << 14, EMU_DOWN = 1 << 15,
+};
+typedef struct { uint32_t id, x, y; } EmuTouch;                 // in a 1280x720 space
+typedef struct {
+    uint32_t buttons;
+    float lx, ly, rx, ry;                                       // -1..1, up and right are positive
+    int32_t touch_count;
+    EmuTouch touches[10];
+} EmuInput;
+
+/// sd_dir is the host folder exposed to programs as the SD card. log may be NULL.
+Emulator* _Nullable emu_create(const char* _Nonnull sd_dir, uint64_t memory_bytes,
+                               void (*_Nullable log)(void* _Nullable, const char* _Nonnull), void* _Nullable log_ctx);
+void emu_destroy(Emulator* _Nullable e);
+bool emu_load(Emulator* _Nonnull e, const char* _Nonnull path);
+EmuStatus emu_run(Emulator* _Nonnull e, uint32_t milliseconds);
+/// Asks the program to quit; it may take a moment or ignore the request.
+void emu_request_exit(Emulator* _Nonnull e);
+/// Message for the last failed emu_load or crash. Valid until the next call.
+const char* _Nonnull emu_error(Emulator* _Nonnull e);
+
+void emu_set_input(Emulator* _Nonnull e, const EmuInput* _Nonnull in);
+/// Copies the newest frame as RGBA8 if it is newer than *serial. Returns false otherwise or
+/// if capacity (in pixels) is too small; width and height are always updated.
+bool emu_copy_frame(Emulator* _Nonnull e, uint32_t* _Nonnull rgba, size_t capacity, uint32_t* _Nonnull width, uint32_t* _Nonnull height, uint64_t* _Nonnull serial);
+/// Reads up to `frames` stereo 48 kHz 16-bit frames; returns how many were available.
+size_t emu_read_audio(Emulator* _Nonnull e, int16_t* _Nonnull samples, size_t frames);
+
+/// Title, author and icon (JPEG) embedded in a homebrew file. Sizes include the terminator.
+/// Returns the icon size and writes it when it fits in icon_capacity; -1 if not a homebrew file.
+long emu_read_metadata(const char* _Nonnull path, char* _Nonnull title, size_t title_size, char* _Nonnull author, size_t author_size,
+                       uint8_t* _Nullable icon, size_t icon_capacity);
+#ifdef __cplusplus
+}
+#endif

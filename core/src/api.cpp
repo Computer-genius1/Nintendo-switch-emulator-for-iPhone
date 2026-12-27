@@ -1,0 +1,89 @@
+#include "../include/emulator.h"
+#include "system.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+
+struct Emulator {
+    System sys;
+    std::string error;
+    std::atomic<bool> exit_requested{false};
+    EmuStatus status = EMU_FINISHED;
+    Emulator(const char* sd, u64 mem) : sys(sd, mem) {}
+};
+
+Emulator* emu_create(const char* sd, uint64_t mem, void (*log)(void*, const char*), void* ctx) {
+    try {
+        mem = std::clamp<u64>(mem, 64ull << 20, 2048ull << 20) & ~0x1fffffull;
+        auto* e = new Emulator(sd, mem);
+        e->sys.log_fn = log;
+        e->sys.log_ctx = ctx;
+        return e;
+    } catch (std::exception&) { return nullptr; }
+}
+void emu_destroy(Emulator* e) { delete e; }
+bool emu_load(Emulator* e, const char* path) {
+    try { e->sys.load(path); e->status = EMU_RUNNING; return true; }
+    catch (std::exception& x) { e->error = x.what(); return false; }
+}
+EmuStatus emu_run(Emulator* e, uint32_t ms) {
+    if (e->status != EMU_RUNNING) return e->status;
+    try {
+        if (e->exit_requested.exchange(false)) e->sys.request_exit();
+        e->sys.run(u64(ms) * 1000000);
+        if (e->sys.kernel.finished) e->status = EMU_FINISHED;
+    } catch (std::exception& x) { e->error = x.what(); e->status = EMU_CRASHED; }
+    return e->status;
+}
+void emu_request_exit(Emulator* e) { e->exit_requested = true; }
+const char* emu_error(Emulator* e) { return e->error.c_str(); }
+
+void emu_set_input(Emulator* e, const EmuInput* in) {
+    InputState s;
+    s.buttons = in->buttons;
+    auto axis = [](float v) { return std::isfinite(v) ? s32(std::clamp(v, -1.f, 1.f) * 32767) : 0; };
+    s.lx = axis(in->lx); s.ly = axis(in->ly); s.rx = axis(in->rx); s.ry = axis(in->ry);
+    s.touches = std::clamp(in->touch_count, 0, 10);
+    for (int i = 0; i < s.touches; i++) s.touch[i] = {in->touches[i].id, std::min(in->touches[i].x, 1279u), std::min(in->touches[i].y, 719u)};
+    std::lock_guard lock(e->sys.host_lock);
+    e->sys.input = s;
+}
+bool emu_copy_frame(Emulator* e, uint32_t* out, size_t cap, uint32_t* w, uint32_t* h, uint64_t* serial) {
+    std::lock_guard lock(e->sys.host_lock);
+    const Frame& f = e->sys.frame;
+    *w = f.width; *h = f.height;
+    if (f.serial == *serial || f.rgba.size() > cap) return false;
+    std::memcpy(out, f.rgba.data(), f.rgba.size() * 4);
+    *serial = f.serial;
+    return true;
+}
+size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
+    std::lock_guard lock(e->sys.host_lock);
+    auto& q = e->sys.pcm;
+    size_t n = std::min(frames * 2, q.size()) & ~size_t(1);
+    std::copy_n(q.begin(), n, out);
+    q.erase(q.begin(), q.begin() + long(n));
+    return n / 2;
+}
+
+long emu_read_metadata(const char* path, char* title, size_t tn, char* author, size_t an, uint8_t* icon, size_t cap) {
+    if (tn) title[0] = 0;
+    if (an) author[0] = 0;
+    std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(path, "rb"), [](FILE* p) { return p ? fclose(p) : 0; });
+    u8 head[0x20];
+    if (!f || fread(head, 1, sizeof head, f.get()) != sizeof head || std::memcmp(head + 0x10, "NRO0", 4)) return -1;
+    u32 base;
+    std::memcpy(&base, head + 0x18, 4);
+    struct { char magic[4]; u32 version; u64 icon_off, icon_size, nacp_off, nacp_size; } a;
+    auto read_at = [&](u64 off, void* p, size_t n) { return off < 1ull << 40 && !fseeko(f.get(), off_t(off), SEEK_SET) && fread(p, 1, n, f.get()) == n; };
+    if (!read_at(base, &a, sizeof a) || std::memcmp(a.magic, "ASET", 4)) return 0;
+    char names[0x300];
+    if (a.nacp_size >= sizeof names && a.nacp_off < 1ull << 40 && read_at(base + a.nacp_off, names, sizeof names)) {
+        names[0x1ff] = names[0x2ff] = 0;
+        snprintf(title, tn, "%s", names);
+        snprintf(author, an, "%s", names + 0x200);
+    }
+    if (a.icon_size > 4u << 20 || a.icon_off >= 1ull << 40) return 0;
+    if (icon && a.icon_size <= cap && !read_at(base + a.icon_off, icon, a.icon_size)) return 0;
+    return long(a.icon_size);
+}

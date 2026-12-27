@@ -1,0 +1,127 @@
+#pragma once
+#include "kernel.h"
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+
+std::string hex(u64 v);
+
+struct InputState {
+    u64 buttons = 0;
+    s32 lx = 0, ly = 0, rx = 0, ry = 0;      // -32767..32767
+    int touches = 0;
+    struct { u32 id, x, y; } touch[16] = {};   // 1280x720 screen space
+};
+
+struct Frame { u32 width = 0, height = 0; std::vector<u32> rgba; u64 serial = 0; };
+
+// ---- IPC ----
+struct Service;
+using ServiceRef = std::shared_ptr<Service>;
+struct IpcBuffer { u64 addr = 0, size = 0; };
+
+/// A decoded request together with the reply being built for it.
+struct IpcContext {
+    System& sys;
+    u32 command = 0;
+    std::vector<u8> in;
+    std::vector<IpcBuffer> in_bufs, out_bufs;
+    std::vector<u32> in_handles;
+
+    std::vector<u8> out;
+    std::vector<ServiceRef> out_objects;
+    std::vector<ObjRef> out_copy, out_move;
+
+    template <class T> T arg(size_t off = 0) const { T v{}; if (off + sizeof(T) <= in.size()) std::memcpy(&v, in.data() + off, sizeof(T)); return v; }
+    template <class T> void push(const T& v) { size_t n = out.size(); out.resize(n + sizeof(T)); std::memcpy(out.data() + n, &v, sizeof(T)); }
+    std::vector<u8> read_buf(size_t i) const;
+    std::string read_str(size_t i) const;
+    void write_buf(size_t i, const void* p, u64 n) const;
+};
+struct Service {
+    virtual ~Service() = default;
+    virtual const char* name() const = 0;
+    virtual Result handle(IpcContext& c) = 0;
+};
+/// Service defined by a function, for interfaces without interesting state.
+struct FnService : Service {
+    const char* n;
+    std::function<Result(IpcContext&)> f;
+    FnService(const char* n_, std::function<Result(IpcContext&)> f_) : n(n_), f(std::move(f_)) {}
+    const char* name() const override { return n; }
+    Result handle(IpcContext& c) override { return f(c); }
+};
+template <class F> ServiceRef service(const char* n, F f) { return std::make_shared<FnService>(n, std::move(f)); }
+Result unknown_command(IpcContext& c, const char* svc);
+
+// ---- Devices ----
+/// Display: buffer queue plus the surface memory handles behind it.
+struct Display {
+    explicit Display(System& s) : sys(s), buffer_event(std::make_shared<KEvent>()), vsync_event(std::make_shared<KEvent>()) {}
+    struct Slot { enum S { Empty, Free, Dequeued, Queued, Front } state = Empty; std::vector<u8> gbuf; };
+    struct NvMap { u32 size = 0; u64 addr = 0; u32 align = 0, kind = 0; };
+    System& sys;
+    std::shared_ptr<KEvent> buffer_event, vsync_event;
+    Slot slots[64];
+    std::deque<int> queue, free_order;
+    std::map<u32, NvMap> maps;
+    u32 next_map = 1;
+    void vsync();
+    void update_event();
+    std::vector<u8> transact(u32 code, const std::vector<u8>& parcel);
+    void reset();
+private:
+    void present(const std::vector<u8>& gbuf);
+};
+struct AudioOut {
+    struct Buf { u64 tag, addr, size; };
+    std::deque<Buf> queue;
+    std::deque<u64> released;
+    std::shared_ptr<KEvent> event = std::make_shared<KEvent>();
+    bool started = false;
+    u64 front_end = 0, played = 0;     // guest time at which the front buffer finishes
+    u32 rate = 48000;
+    float volume = 1.0f;
+};
+
+/// Everything making up one emulated console.
+struct System {
+    System(std::string sd_dir, u64 memory_size);
+    /// Loads a homebrew NRO. Throws std::runtime_error with a user-facing message.
+    void load(const std::string& path);
+    void run(u64 ns);
+    /// Advances displays, audio and input; returns the guest time of the next event.
+    u64 poll(u64 now);
+    void request_exit();
+
+    std::shared_ptr<KSession> connect_port(const std::string& name);
+    ServiceRef open_service(const std::string& name);
+    void log(const std::string& s);
+    void log_once(const std::string& s) { if (seen_.insert(s).second) log(s); }
+
+    std::string sd_dir, rom_path;
+    Kernel kernel;
+    Display display;
+    std::vector<std::weak_ptr<AudioOut>> audio;
+    std::shared_ptr<KEvent> applet_event = std::make_shared<KEvent>();
+    std::deque<u32> applet_messages;
+    std::shared_ptr<KSharedMemory> hid_mem, time_mem;
+    void (*log_fn)(void*, const char*) = nullptr;
+    void* log_ctx = nullptr;
+
+    // Shared with the host front end; guarded by host_lock.
+    std::mutex host_lock;
+    InputState input;
+    Frame frame;
+    std::deque<s16> pcm;
+
+    void update_time_mem();
+private:
+    void update_input();
+    void update_audio(u64 now);
+    std::set<std::string> seen_;
+    u64 next_vsync_ = 0, next_time_ = 0, input_samples_ = 0;
+};
+
+ServiceRef make_filesystem(System& sys);

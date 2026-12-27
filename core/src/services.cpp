@@ -1,0 +1,403 @@
+// High-level implementations of the system services homebrew relies on.
+#include "system.h"
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+namespace {
+Result result_none() { return 0; }
+ServiceRef stub(const char* n) { return service(n, [n](IpcContext& c) { return unknown_command(c, n); }); }
+Result object(IpcContext& c, ServiceRef s) { c.out_objects.push_back(std::move(s)); return 0; }
+template <class T> Result value(IpcContext& c, T v) { c.push(v); return 0; }
+
+// ---- Application manager ----
+constexpr u64 kAruid = 0x51, kLayerId = 1;
+
+ServiceRef common_state() {
+    return service("am:ICommonStateGetter", [](IpcContext& c) -> Result {
+        System& s = c.sys;
+        switch (c.command) {
+        case 0: c.out_copy.push_back(s.applet_event); return 0;
+        case 1: {
+            if (s.applet_messages.empty()) return make_result(128, 3);
+            c.push(s.applet_messages.front());
+            s.applet_messages.pop_front();
+            s.applet_event->set = !s.applet_messages.empty();
+            return 0;
+        }
+        case 5: return value<u8>(c, 0);           // handheld
+        case 6: return value<u32>(c, 0);
+        case 7: return value<u8>(c, 0);
+        case 8: return value<u8>(c, 0);
+        case 9: return value<u8>(c, 1);           // in focus
+        case 13: case 61: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+        case 50: case 55: return value<u8>(c, 0);
+        case 60: c.push<u32>(1280); c.push<u32>(720); return 0;
+        case 10: case 11: case 12: case 52: case 66: case 67: case 90: return 0;
+        case 91: return value<u32>(c, 0x00020003);
+        }
+        return unknown_command(c, "am:ICommonStateGetter");
+    });
+}
+ServiceRef self_controller() {
+    return service("am:ISelfController", [](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 0: c.sys.kernel.finished = true; return 0;
+        case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20:
+        case 45: case 50: case 51: case 60: case 61: case 62: case 64: case 65: case 68: case 72: case 80: case 100: case 120: return 0;
+        case 9: case 91: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+        case 40: return value<u64>(c, kLayerId);
+        case 63: return value<u32>(c, 0);
+        case 67: case 69: return value<u8>(c, 0);
+        case 90: return value<u64>(c, 0);
+        }
+        return unknown_command(c, "am:ISelfController");
+    });
+}
+ServiceRef app_functions() {
+    return service("am:IApplicationFunctions", [](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 1: return make_result(128, 2);       // no launch parameter
+        case 20: return value<u64>(c, 0);
+        case 21: return value<u64>(c, 0x53552d6e65);   // "en-US"
+        case 22: case 30: case 31: case 32: case 33: case 60: case 67: case 68: case 70: case 72: case 80: case 90: case 131: case 170: return 0;
+        case 23: { char v[16] = "1.0.0"; for (char ch : v) c.push(ch); return 0; }
+        case 40: return value<u8>(c, 1);
+        case 50: c.push<u64>(0); c.push<u64>(0); return 0;
+        case 65: return value<u8>(c, 0);
+        case 123: return value<s32>(c, -1);
+        case 130: case 140: case 150: case 160: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+        case 200: return value<u32>(c, 0);
+        }
+        return unknown_command(c, "am:IApplicationFunctions");
+    });
+}
+ServiceRef window_controller() {
+    return service("am:IWindowController", [](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 1: case 2: return value<u64>(c, kAruid);
+        case 10: case 11: case 12: case 20: case 21: return 0;
+        }
+        return unknown_command(c, "am:IWindowController");
+    });
+}
+ServiceRef applet_proxy() {
+    return service("am:IApplicationProxy", [](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 0: return object(c, common_state());
+        case 1: return object(c, self_controller());
+        case 2: return object(c, window_controller());
+        case 3: return object(c, service("am:IAudioController", [](IpcContext& a) -> Result {
+            if (a.command == 1 || a.command == 2) return value<float>(a, 1.0f);
+            if (a.command <= 4) return 0;
+            return unknown_command(a, "am:IAudioController");
+        }));
+        case 4: return object(c, stub("am:IDisplayController"));
+        case 11: return object(c, stub("am:ILibraryAppletCreator"));
+        case 20: return object(c, app_functions());
+        case 1000: return object(c, stub("am:IDebugFunctions"));
+        }
+        return unknown_command(c, "am:IApplicationProxy");
+    });
+}
+
+// ---- Settings ----
+constexpr const char* kLanguages[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW", "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+u64 lang_code(size_t i) { u64 v = 0; std::memcpy(&v, kLanguages[i], strlen(kLanguages[i])); return v; }
+Result settings(IpcContext& c) {
+    switch (c.command) {
+    case 0: return value<u64>(c, lang_code(1));
+    case 1: case 5: {
+        std::vector<u64> l;
+        for (size_t i = 0; i < std::size(kLanguages); i++) l.push_back(lang_code(i));
+        u32 n = c.out_bufs.empty() ? 0 : u32(std::min<u64>(l.size(), c.out_bufs[0].size / 8));
+        c.write_buf(0, l.data(), n * 8);
+        return value<u32>(c, n);
+    }
+    case 2: { u32 i = c.arg<u32>(); return i < std::size(kLanguages) ? value<u64>(c, lang_code(i)) : make_result(105, 625); }
+    case 3: case 6: return value<u32>(c, std::size(kLanguages));
+    case 4: return value<u32>(c, 1);   // region: Americas
+    case 7: return value<u32>(c, 1);
+    case 8: return value<u8>(c, 0);
+    }
+    return unknown_command(c, "set");
+}
+Result system_settings(IpcContext& c) {
+    switch (c.command) {
+    case 3: case 4: {
+        u8 fw[0x100] = {13, 2, 1};
+        std::strcpy(reinterpret_cast<char*>(fw + 0x68), "13.2.1");
+        std::strcpy(reinterpret_cast<char*>(fw + 0x80), "Homebrew environment 13.2.1");
+        c.write_buf(0, fw, sizeof fw);
+        return 0;
+    }
+    case 23: return value<u32>(c, 1);   // dark theme
+    }
+    return unknown_command(c, "set:sys");
+}
+
+// ---- Clock ----
+struct Calendar { u16 year; u8 month, day, hour, minute, second, pad; u32 wday, yday; char zone[8]; u32 dst; s32 offset; };
+Calendar to_calendar(u64 posix) {
+    time_t t = time_t(posix);
+    tm l{};
+    localtime_r(&t, &l);
+    Calendar r{u16(l.tm_year + 1900), u8(l.tm_mon + 1), u8(l.tm_mday), u8(l.tm_hour), u8(l.tm_min), u8(l.tm_sec), 0, u32(l.tm_wday), u32(l.tm_yday), {}, u32(l.tm_isdst > 0), s32(l.tm_gmtoff)};
+    if (l.tm_zone) strncpy(r.zone, l.tm_zone, 7);
+    return r;
+}
+Result time_zone(IpcContext& c) {
+    switch (c.command) {
+    case 0: { char n[0x24] = "UTC"; for (char ch : n) c.push(ch); return 0; }
+    case 2: return value<u32>(c, 1);
+    case 4: { std::vector<u8> z(0x4000); c.write_buf(0, z.data(), z.size()); return 0; }
+    case 100: case 101: return value(c, to_calendar(c.arg<u64>()));
+    case 201: case 202: {
+        auto a = c.arg<Calendar>();
+        tm l{};
+        l.tm_year = a.year - 1900; l.tm_mon = a.month - 1; l.tm_mday = a.day; l.tm_hour = a.hour; l.tm_min = a.minute; l.tm_sec = a.second; l.tm_isdst = -1;
+        u64 t = u64(mktime(&l));
+        c.write_buf(0, &t, 8);
+        return value<u32>(c, 1);
+    }
+    }
+    return unknown_command(c, "time:ITimeZoneService");
+}
+ServiceRef time_service() {
+    return service("time", [](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 0: case 1: case 4: return object(c, service("time:ISystemClock", [](IpcContext& k) -> Result {
+            if (k.command == 0) return value<u64>(k, u64(time(nullptr)));
+            if (k.command == 1) return 0;   // the guest may not change the host clock
+            return unknown_command(k, "time:ISystemClock");
+        }));
+        case 2: return object(c, service("time:ISteadyClock", [](IpcContext& k) -> Result {
+            if (k.command == 0) { k.push<u64>(k.sys.kernel.now_ns() / 1000000000); k.push<u64>(1); k.push<u64>(0); return 0; }
+            if (k.command == 200) return value<u64>(k, 0);
+            return unknown_command(k, "time:ISteadyClock");
+        }));
+        case 3: return object(c, service("time:ITimeZoneService", time_zone));
+        case 20: c.out_copy.push_back(c.sys.time_mem); return 0;
+        }
+        return unknown_command(c, "time");
+    });
+}
+
+// ---- Input ----
+Result hid(IpcContext& c) {
+    switch (c.command) {
+    case 0: return object(c, service("hid:IAppletResource", [](IpcContext& r) -> Result {
+        if (r.command) return unknown_command(r, "hid:IAppletResource");
+        r.out_copy.push_back(r.sys.hid_mem);
+        return 0;
+    }));
+    case 1: case 11: case 21: case 31: case 91: case 103: case 104: case 109:    // activate a device
+    case 66: case 67: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131: case 201: case 206: return 0;
+    case 101: return value<u32>(c, 0x1f);
+    case 106: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+    case 108: return value<u64>(c, 1);
+    case 121: return value<u64>(c, 0);
+    case 200: c.push<u32>(1); c.push<u32>(c.arg<u32>() >> 16 & 1 ? 2 : 1); return 0;
+    case 202: for (int i = 0; i < 4; i++) c.push<float>(i & 1 ? (i == 1 ? 160.f : 320.f) : 0.f); return 0;
+    case 203: return object(c, service("hid:IActiveVibrationDeviceList", [](IpcContext&) { return result_none(); }));
+    }
+    return unknown_command(c, "hid");
+}
+
+// ---- Display ----
+struct Binder : Service {
+    const char* name() const override { return "vi:IHOSBinderDriver"; }
+    Result handle(IpcContext& c) override {
+        switch (c.command) {
+        case 0: case 3: {
+            auto out = c.sys.display.transact(c.arg<u32>(4), c.read_buf(0));
+            c.write_buf(0, out.data(), out.size());
+            return 0;
+        }
+        case 1: return 0;   // reference counts
+        case 2: c.out_copy.push_back(c.sys.display.buffer_event); return 0;
+        }
+        return unknown_command(c, name());
+    }
+};
+/// Flattened binder object naming the layer's graphic buffer producer.
+Result write_native_window(IpcContext& c) {
+    const u32 p[] = {0x28, 0x10, 0, 0x38, 2, 0, 1, 0, 0, 0, 0x70736964, 0x00007672, 0, 0};   // "dispdrv"
+    c.write_buf(0, p, sizeof p);
+    c.push<u64>(sizeof p);
+    return 0;
+}
+Result display_service(IpcContext& c) {
+    switch (c.command) {
+    case 100: case 103: return object(c, std::make_shared<Binder>());
+    case 101: case 102: return object(c, service("vi:display", display_service));
+    case 1000: case 1010: case 1011: return value<u64>(c, 0);
+    case 1020: case 2021: case 2031: case 2101: case 1101: case 2205: case 2011: case 6000: case 7000: case 4201: case 4205: return 0;
+    case 1102: c.push<u64>(1280); c.push<u64>(720); return 0;
+    case 1200: case 1202: return value<u64>(c, 0);
+    case 1203: c.push<u32>(1280); c.push<u32>(720); return 0;
+    case 2010: return value<u64>(c, kLayerId);
+    case 2020: return write_native_window(c);
+    case 2012: case 2030: case 2312: c.push<u64>(kLayerId); return write_native_window(c);
+    case 2102: return value<u64>(c, 1);
+    case 5202: c.out_copy.push_back(c.sys.display.vsync_event); return 0;
+    }
+    return unknown_command(c, "vi");
+}
+
+// ---- Graphics driver: memory handles and fences only; there is no GPU yet ----
+struct NvDriver : Service {
+    std::map<u32, std::string> files;
+    u32 next = 1;
+    const char* name() const override { return "nvdrv"; }
+
+    u32 ioctl(System& sys, u32 fd, u32 req, std::vector<u8>& d) {
+        auto it = files.find(fd);
+        if (it == files.end()) return 4;
+        auto rd = [&](size_t o) { u32 v = 0; if (o + 4 <= d.size()) std::memcpy(&v, &d[o], 4); return v; };
+        auto wr = [&](size_t o, u32 v) { if (o + 4 <= d.size()) std::memcpy(&d[o], &v, 4); };
+        Display& disp = sys.display;
+        u32 nr = req & 0xff;
+        if (it->second == "/dev/nvmap") {
+            if (nr == 1) { u32 h = disp.next_map++; disp.maps[h].size = rd(0); wr(4, h); return 0; }
+            u32 h = nr == 0xe ? rd(4) : rd(0);
+            auto m = disp.maps.find(h);
+            if (m == disp.maps.end()) return 4;
+            switch (nr) {
+            case 3: wr(4, h); return 0;
+            case 4: m->second.align = rd(12); m->second.kind = rd(16) & 0xff; m->second.addr = rd(24) | u64(rd(28)) << 32; return 0;
+            case 5: wr(16, m->second.size); disp.maps.erase(m); return 0;
+            case 9: { u32 p = rd(4); wr(8, p == 1 ? m->second.size : p == 2 ? m->second.align : p == 5 ? m->second.kind : p == 4 ? 0x40000000 : 0); return 0; }
+            case 0xe: wr(0, h); return 0;
+            }
+        } else if (it->second == "/dev/nvhost-ctrl") {
+            if (nr >= 0x14 && nr <= 0x20) return 0;   // nothing is ever pending
+        }
+        sys.log_once("unimplemented ioctl " + it->second + " 0x" + hex(req));
+        return 1;
+    }
+    Result handle(IpcContext& c) override {
+        switch (c.command) {
+        case 0: {
+            auto raw = c.read_buf(0);
+            std::string path(raw.begin(), std::find(raw.begin(), raw.end(), 0));
+            if (path != "/dev/nvmap" && path != "/dev/nvhost-ctrl") {
+                c.sys.log_once("graphics device " + path + " is not supported: this program needs GPU emulation");
+                c.push<u32>(0); c.push<u32>(2);
+                return 0;
+            }
+            files[next] = path;
+            c.push<u32>(next++); c.push<u32>(0);
+            return 0;
+        }
+        case 1: case 11: case 12: {
+            u32 req = c.arg<u32>(4);
+            auto d = c.read_buf(0);
+            d.resize(req >> 16 & 0x3fff);
+            u32 e = ioctl(c.sys, c.arg<u32>(0), req, d);
+            if (req >> 31) c.write_buf(0, d.data(), d.size());
+            return value<u32>(c, e);
+        }
+        case 2: files.erase(c.arg<u32>()); return value<u32>(c, 0);
+        case 3: return value<u32>(c, 0);
+        case 4: { c.out_copy.push_back(std::make_shared<KEvent>()); return value<u32>(c, 0); }
+        case 8: case 13: return value<u32>(c, 0);
+        }
+        return unknown_command(c, name());
+    }
+};
+
+// ---- Audio ----
+ServiceRef open_audio_out(System& sys, u32 rate) {
+    auto a = std::make_shared<AudioOut>();
+    a->rate = rate;
+    std::erase_if(sys.audio, [](auto& w) { return w.expired(); });
+    sys.audio.push_back(a);
+    return service("audout:IAudioOut", [a](IpcContext& c) -> Result {
+        switch (c.command) {
+        case 0: return value<u32>(c, !a->started);
+        case 1: a->started = true; a->front_end = 0; return 0;
+        case 2: a->started = false; return 0;
+        case 3: case 7: {
+            struct { u64 next, buffer, capacity, size, offset; } b{};
+            auto raw = c.read_buf(0);
+            std::memcpy(&b, raw.data(), std::min(raw.size(), sizeof b));
+            if (a->queue.size() >= 32) return make_result(153, 8);
+            if (b.size > 16 << 20) return make_result(153, 7);
+            a->queue.push_back({c.arg<u64>(), b.buffer + b.offset, b.size});
+            return 0;
+        }
+        case 4: c.out_copy.push_back(a->event); return 0;
+        case 5: case 8: {
+            std::vector<u64> tags;
+            size_t cap = c.out_bufs.empty() ? 0 : c.out_bufs[0].size / 8;
+            while (!a->released.empty() && tags.size() < cap) { tags.push_back(a->released.front()); a->released.pop_front(); }
+            u32 n = u32(tags.size());
+            if (tags.empty()) tags.push_back(0);
+            c.write_buf(0, tags.data(), tags.size() * 8);
+            return value<u32>(c, n);
+        }
+        case 6: { u64 t = c.arg<u64>(); bool f = false; for (auto& b : a->queue) f |= b.tag == t; return value<u8>(c, f); }
+        case 9: return value<u32>(c, u32(a->queue.size()));
+        case 10: return value<u64>(c, a->played);
+        case 11: { bool any = !a->queue.empty(); for (auto& b : a->queue) a->released.push_back(b.tag); a->queue.clear(); a->front_end = 0; if (any) c.sys.kernel.signal(*a->event); return value<u8>(c, any); }
+        case 12: a->volume = c.arg<float>(); return 0;
+        case 13: return value<float>(c, a->volume);
+        }
+        return unknown_command(c, "audout:IAudioOut");
+    });
+}
+Result audio_out(IpcContext& c) {
+    char dev[0x100] = "DeviceOut";
+    switch (c.command) {
+    case 0: case 2: c.write_buf(0, dev, sizeof dev); return value<u32>(c, 1);
+    case 1: case 3: {
+        u32 rate = c.arg<u32>(0), ch = c.arg<u32>(4) & 0xffff;
+        if (rate && rate != 48000) return make_result(153, 3);
+        if (ch && ch != 2) return make_result(153, 4);
+        c.write_buf(0, dev, sizeof dev);
+        c.push<u32>(48000); c.push<u32>(2); c.push<u32>(2); c.push<u32>(1);   // 16-bit PCM, stopped
+        return object(c, open_audio_out(c.sys, 48000));
+    }
+    }
+    return unknown_command(c, "audout:u");
+}
+} // namespace
+
+ServiceRef System::open_service(const std::string& n) {
+    if (n == "appletOE" || n == "appletAE") return service("am", [](IpcContext& c) -> Result {
+        switch (c.command) { case 0: case 100: case 200: case 201: case 300: case 350: return object(c, applet_proxy()); }
+        return unknown_command(c, "am");
+    });
+    if (n == "apm" || n == "apm:p" || n == "apm:am") return service("apm", [](IpcContext& c) -> Result {
+        if (c.command == 0) return object(c, service("apm:ISession", [](IpcContext& s) -> Result {
+            if (s.command == 0) return 0;
+            if (s.command == 1) return value<u32>(s, 0x00020003);
+            return unknown_command(s, "apm:ISession");
+        }));
+        if (c.command == 1) return value<u32>(c, 0);
+        return unknown_command(c, "apm");
+    });
+    if (n == "set") return service("set", settings);
+    if (n == "set:sys") return service("set:sys", system_settings);
+    if (n == "time:u" || n == "time:a" || n == "time:s" || n == "time:su") return time_service();
+    if (n == "hid") return service("hid", hid);
+    if (n == "vi:m" || n == "vi:s" || n == "vi:u") return service("vi", [](IpcContext& c) -> Result {
+        if (c.command <= 2) return object(c, service("vi:display", display_service));
+        return unknown_command(c, "vi:root");
+    });
+    if (n == "nvdrv" || n == "nvdrv:a" || n == "nvdrv:s" || n == "nvdrv:t") return std::make_shared<NvDriver>();
+    if (n == "audout:u") return service("audout:u", audio_out);
+    if (n == "fsp-srv") return make_filesystem(*this);
+    if (n == "csrng") return service("csrng", [](IpcContext& c) -> Result {
+        if (c.command) return unknown_command(c, "csrng");
+        if (c.out_bufs.empty()) return 0;
+        std::vector<u8> v(std::min<u64>(c.out_bufs[0].size, 1 << 20));
+        FILE* f = fopen("/dev/urandom", "rb");
+        size_t got = f ? fread(v.data(), 1, v.size(), f) : 0;
+        if (f) fclose(f);
+        c.write_buf(0, v.data(), got);
+        return 0;
+    });
+    return nullptr;
+}

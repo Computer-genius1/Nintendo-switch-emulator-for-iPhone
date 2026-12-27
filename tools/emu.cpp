@@ -1,0 +1,61 @@
+// Headless runner used for testing: runs a program, feeds it scripted input and saves a frame.
+//   emu program.nro [--ms N] [--shot out.ppm] [--sd DIR] [--press MS:BUTTONS[:LEN]] [--touch MS:X,Y] [--exit-at MS] [--wav out.wav]
+#include "emulator.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+int main(int argc, char** argv) {
+    if (argc < 2) { fprintf(stderr, "usage: emu program.nro [options]\n"); return 2; }
+    std::string shot, sd = ".", wav;
+    long ms = 1000, exit_at = -1;
+    struct Ev { long at, len; unsigned buttons; int x, y; };
+    std::vector<Ev> evs;
+    for (int i = 2; i + 1 < argc; i += 2) {
+        std::string o = argv[i]; const char* v = argv[i + 1];
+        if (o == "--ms") ms = atol(v);
+        else if (o == "--shot") shot = v;
+        else if (o == "--sd") sd = v;
+        else if (o == "--wav") wav = v;
+        else if (o == "--exit-at") exit_at = atol(v);
+        else if (o == "--press") { Ev e{0, 100, 0, -1, 0}; sscanf(v, "%ld:%x:%ld", &e.at, &e.buttons, &e.len); evs.push_back(e); }
+        else if (o == "--touch") { Ev e{0, 100, 0, 0, 0}; sscanf(v, "%ld:%d,%d", &e.at, &e.x, &e.y); evs.push_back(e); }
+        else { fprintf(stderr, "unknown option %s\n", o.c_str()); return 2; }
+    }
+    Emulator* e = emu_create(sd.c_str(), 512ull << 20, [](void*, const char* s) { fprintf(stderr, "[log] %s\n", s); }, nullptr);
+    if (!e) return 2;
+    if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); return 1; }
+    EmuStatus st = EMU_RUNNING;
+    std::vector<uint32_t> px(1920 * 1080);
+    std::vector<int16_t> pcm;
+    uint32_t w = 0, h = 0; uint64_t serial = 0; int frames = 0;
+    for (long t = 0; t < ms && st == EMU_RUNNING; t += 5) {
+        EmuInput in{};
+        for (auto& v : evs) if (t >= v.at && t < v.at + v.len) { in.buttons |= v.buttons; if (v.x >= 0) in.touches[in.touch_count++] = {0, uint32_t(v.x), uint32_t(v.y)}; }
+        emu_set_input(e, &in);
+        if (exit_at >= 0 && t >= exit_at) { emu_request_exit(e); exit_at = -1; }
+        st = emu_run(e, 5);
+        frames += emu_copy_frame(e, px.data(), px.size(), &w, &h, &serial);
+        int16_t s[4096]; size_t n;
+        while ((n = emu_read_audio(e, s, 2048))) pcm.insert(pcm.end(), s, s + n * 2);
+    }
+    printf("status=%s frames=%d size=%ux%u audio_frames=%zu\n", st == EMU_RUNNING ? "running" : st == EMU_FINISHED ? "finished" : "crashed", frames, w, h, pcm.size() / 2);
+    if (st == EMU_CRASHED) printf("%s\n", emu_error(e));
+    if (!shot.empty() && w) {
+        FILE* f = fopen(shot.c_str(), "wb");
+        fprintf(f, "P6\n%u %u\n255\n", w, h);
+        for (size_t i = 0; i < size_t(w) * h; i++) fwrite(&px[i], 1, 3, f);
+        fclose(f);
+    }
+    if (!wav.empty()) {
+        FILE* f = fopen(wav.c_str(), "wb");
+        uint32_t n = uint32_t(pcm.size() * 2), v;
+        fwrite("RIFF", 1, 4, f); v = n + 36; fwrite(&v, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); v = 16; fwrite(&v, 4, 1, f);
+        uint16_t a[2] = {1, 2}; fwrite(a, 2, 2, f); v = 48000; fwrite(&v, 4, 1, f); v = 192000; fwrite(&v, 4, 1, f);
+        uint16_t b[2] = {4, 16}; fwrite(b, 2, 2, f); fwrite("data", 1, 4, f); fwrite(&n, 4, 1, f); fwrite(pcm.data(), 2, pcm.size(), f);
+        fclose(f);
+    }
+    emu_destroy(e);
+    return st == EMU_CRASHED;
+}
