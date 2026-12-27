@@ -14,9 +14,10 @@ final class MotionInput {
         manager.deviceMotionUpdateInterval = 1.0 / 100
         manager.startDeviceMotionUpdates(to: .main) { motion, _ in
             guard let motion else { return }
+            let orientation = MainActor.assumeIsolated { Self.orientation }     // updates arrive on the main queue
             // The program expects x to point right and y up on the screen, however the phone is held.
             func turned(_ x: Double, _ y: Double, _ z: Double) -> [Float] {
-                switch Self.orientation {
+                switch orientation {
                 case .landscapeRight: return [Float(-y), Float(x), Float(z)]
                 case .landscapeLeft: return [Float(y), Float(-x), Float(z)]
                 case .portraitUpsideDown: return [Float(-x), Float(-y), Float(z)]
