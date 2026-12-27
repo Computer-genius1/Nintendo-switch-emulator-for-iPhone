@@ -1502,6 +1502,7 @@ Program::Interp header_interp(const Program& p, u32 slot) {
     if (slot < 192) {
         u32 k = slot - 32, two;
         if (slot < 160) two = p.header[6 + k / 16] >> (2 * (k % 16)) & 3;
+        else if (slot >= 168) return Program::Linear;
         else two = p.header[14] >> (2 * ((slot - 160) & 7)) & 3;
         return Program::Interp(two == 0 ? u32(Program::Flat) : two);
     }
@@ -1514,7 +1515,7 @@ Program::Interp header_interp(const Program& p, u32 slot) {
 }
 } // namespace
 
-std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute) {
+std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute, u64 segment) {
     static const std::vector<Pattern> patterns = make_patterns();
     auto p = std::make_unique<Program>();
     p->addr = addr;
@@ -1524,11 +1525,18 @@ std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool c
     if (!compute) { as.read(addr, p->header, 80); code += 80; p->local_size = ((p->header[1] & 0xffffff) + (p->header[2] & 0xffffff)) & 0xffffff; }
     if (p->local_size > 1u << 20) { p->problem = "unreasonable shader header"; return p; }
     // Code comes in groups of four words, the first of which only holds scheduling hints.
-    auto address = [&](u32 i) { return code + (u64(i / 3) * 4 + i % 3 + 1) * 8; };
-    auto index = [&](s64 byte) { s64 w = byte >> 3, g = w >> 2, k = (w & 3) ? (w & 3) - 1 : 0; return u32(std::clamp<s64>(g * 3 + k, 0, 1 << 20)); };
+    // Library routines, called by their absolute place in the code segment, are appended after the program itself.
+    u32 first = 0, main_size = 0;
+    std::vector<std::pair<u64, u32>> routines;
+    std::vector<std::pair<u32, u64>> calls;
+    size_t next_call = 0;
+    const u64 main_code = code;
+    auto address = [&](u32 i) { i -= first; return code + (u64(i / 3) * 4 + i % 3 + 1) * 8; };
+    auto index = [&](s64 byte) { s64 w = byte >> 3, g = w >> 2, k = (w & 3) ? (w & 3) - 1 : 0; return first + u32(std::clamp<s64>(g * 3 + k, 0, 1 << 20)); };
     u32 reach = 0, limit = 1u << 16;
     bool indirect = false;
-    for (u32 i = 0; i < limit; i++) {
+  again:
+    for (u32 i = first; i < first + limit; i++) {
         Insn in;
         u64 at = address(i);
         if (!as.ptr(at)) { p->problem = "shader code is not mapped"; return p; }
@@ -1537,7 +1545,11 @@ std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool c
         u16 top = u16(in.raw >> 48);
         s64 rel = s64(at - code) + 8;
         bool found = false;
-        for (auto& f : flow_patterns) {
+        if ((top & 0xfff0) == 0xe220 && !in.bits(5, 1)) {
+            in.flow = Cal; in.pred = 7; in.pneg = false;
+            calls.push_back({i, segment + in.bits(20, 32)});
+            found = true;
+        } else for (auto& f : flow_patterns) {
             if ((top & f.mask) != f.value) continue;
             found = true;
             in.flow = f.flow;
@@ -1568,8 +1580,23 @@ std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool c
         bool ends = in.pred == 7 && !in.pneg && in.cond == 15 && (in.flow == Exit || in.flow == Bra || in.flow == Sync || in.flow == Brk || in.flow == Cont || in.flow == Ret || in.flow == Brx);
         if (ends && i >= reach && (!indirect || (in.flow == Bra && in.target == i))) break;
     }
+    if (!main_size) main_size = u32(p->insns.size());
+    for (; next_call < calls.size(); next_call++) {
+        auto [from, to] = calls[next_call];
+        auto known = std::find_if(routines.begin(), routines.end(), [&, t = to](auto& q) { return q.first == t; });
+        if (known != routines.end()) { p->insns[from].target = known->second; continue; }
+        if (routines.size() == 32) { p->problem = "too many shader routines"; return p; }
+        first = reach = u32(p->insns.size());
+        code = to;
+        routines.push_back({to, first});
+        p->insns[from].target = first;
+        next_call++;
+        goto again;
+    }
     if (indirect) p->problem = "shader uses a jump table";
-    u64 bytes = address(u32(p->insns.size() - 1)) + 8 - addr;
+    first = 0;
+    code = main_code;
+    u64 bytes = address(main_size - 1) + 8 - addr;
     p->code.resize(bytes);
     as.read(addr, p->code.data(), bytes);
     if (!compute) {

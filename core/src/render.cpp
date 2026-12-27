@@ -107,7 +107,7 @@ inline float load_depth(u32 kind, const u8* p) {
     if (kind == 0x13) { u16 h; std::memcpy(&h, p, 2); return h; }
     if (kind == 0x17) return 0;
     std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: return F(v); case 0x14: case 0x1d: return float(v & 0xffffff); }
+    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: return F(v); case 0x16: case 0x1d: return float(v & 0xffffff); }
     return float(v >> 8);
 }
 inline void store_depth(u32 kind, u8* p, float z) {
@@ -115,11 +115,11 @@ inline void store_depth(u32 kind, u8* p, float z) {
     if (kind == 0x17) return;
     u32 v;
     std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: v = std::bit_cast<u32>(z); break; case 0x14: case 0x1d: v = (v & 0xff000000) | u32(z); break; default: v = (v & 255) | u32(z) << 8; }
+    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: v = std::bit_cast<u32>(z); break; case 0x16: case 0x1d: v = (v & 0xff000000) | u32(z); break; default: v = (v & 255) | u32(z) << 8; }
     std::memcpy(p, &v, 4);
 }
 inline u8* stencil_ptr(u32 kind, u8* p) {
-    switch (kind) { case 0x14: return p + 3; case 0x16: case 0x17: return p; case 0x19: case 0x1d: case 0x1f: return p + 4; }
+    switch (kind) { case 0x16: return p + 3; case 0x14: case 0x17: return p; case 0x19: case 0x1d: case 0x1f: return p + 4; }
     return nullptr;
 }
 
@@ -487,15 +487,16 @@ struct Renderer::Impl {
         if (!workers[size_t(i)]) workers[size_t(i)] = std::make_unique<TileWorker>();
         return *workers[size_t(i)];
     }
-    const Program* program(Channel& c, u64 addr, bool compute) {
+    const Program* program(Channel& c, u64 segment, u64 offset, bool compute) {
+        u64 addr = segment + offset;
         auto& p = programs[addr << 1 | u64(compute)];
         if (p) {
             const u8* now = c.as->span(addr, p->code.size());
             if (now && !std::memcmp(now, p->code.data(), p->code.size())) return p->ok ? p.get() : nullptr;
         }
-        if (programs.size() > 4096) { programs.clear(); return program(c, addr, compute); }
+        if (programs.size() > 4096) { programs.clear(); return program(c, segment, offset, compute); }
         auto& q = programs[addr << 1 | u64(compute)];
-        q = decode_program(*c.as, addr, compute);
+        q = decode_program(*c.as, addr, compute, segment);
         if (!q->ok) c.sys.log_once("graphics: " + q->problem);
         return q->ok ? q.get() : nullptr;
     }
@@ -562,6 +563,7 @@ struct Renderer::Impl {
         if (sx * sy > 8) { sx = 4; sy = 2; }
     }
     bool raster_state(Channel& c, RasterState& s);
+    void transform_feedback(Channel& c, size_t stride, size_t first);
     void run_vertices(Channel& c, const Program& p, const std::vector<AttribSource>& attrs, const u32* index, u32 count, u32 id_offset,
                       const std::vector<u16>& slots, std::vector<u32>& out);
     void run_tessellation(Channel& c, const Program* tcs, const Program& tes, const std::vector<u16>& in_slots, const std::vector<u32>& patches, u32 size, const std::vector<u16>& slots);
@@ -1035,6 +1037,7 @@ void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area) {
                 ScreenVertex q[4] = {p, p, p, p};
                 q[0].x -= w; q[0].y -= w; q[1].x += w; q[1].y -= w; q[2].x += w; q[2].y += w; q[3].x -= w; q[3].y += w;
                 q[1].s = q[2].s = 1; q[2].t = q[3].t = 1;
+                if (!(r[0x581] & 4)) for (auto& e : q) e.t = 1 - e.t;          // origin at the lower left
                 setup({q[0], q[1], q[2]}, prov, u32(pi), true, box, layer, dmin, dmax, false);
                 setup({q[0], q[2], q[3]}, prov, u32(pi), true, box, layer, dmin, dmax, false);
             }
@@ -1082,10 +1085,10 @@ void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area) {
 
 void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed) {
     const u32* r = c.r3d;
-    if (!count || !(r[0x0df] & 1)) return;
+    if (!count || !((r[0xdf] | r[0x1d1]) & 1)) return;
     next_texture_epoch();
     u64 code = c.addr3d(0x582);
-    auto stage = [&](u32 i) -> const Program* { return r[0x800 + i * 16] & 1 ? program(c, code + r[0x801 + i * 16], false) : nullptr; };
+    auto stage = [&](u32 i) -> const Program* { return r[0x800 + i * 16] & 1 ? program(c, code, r[0x801 + i * 16], false) : nullptr; };
     const Program* vs = stage(1);
     if (!vs) return;
     const Program *tes = stage(3), *tcs = tes ? stage(2) : nullptr, *gs = stage(4);
@@ -1093,7 +1096,8 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
     RasterState s;
     s.fs = stage(5);
     if ((r[0x850] & 1) && !s.fs) return;
-    if (!raster_state(c, s)) return;
+    bool capture = r[0x1d1] & 1, visible = raster_state(c, s) && (r[0xdf] & 1);
+    if (!visible && !capture) return;
 
     textures.begin(*c.as, c.addr3d(0x55d), r[0x55f], c.addr3d(0x557), r[0x559], r[0x48d] & 1);
     bind_env(c, env[0], c.cb[0], r[0x982] & 31);
@@ -1179,6 +1183,8 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
         if (sl == 24 || sl == 25 || sl == 26 || (sl >= 28 && sl < 32) || sl == 184 || sl == 185 || sl == 255) continue;
         slots.push_back(in.slot);
     }
+    size_t capture_at = slots.size();
+    if (capture) for (u32 b = 0; b < 4; b++) for (u32 i = 0; i < std::min(r[0x1c1 + b * 4], 128u); i++) slots.push_back(u8(r[0xa00 + b * 32 + i / 4] >> (i % 4 * 8)));
     const std::vector<u16>& vs_slots = tcs ? tcs->attr_in : tes ? tes->attr_in : gs ? gs->attr_in : slots;
     run_vertices(c, *vs, attrs, unique_index.data(), u32(unique_index.size()), indexed ? r[0x50d] - r[0x446] : 0, vs_slots, verts);
     std::vector<u32> lists;              // vertices of each patch or geometry shader input
@@ -1210,6 +1216,9 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
         run_geometry(*gs, tes ? gs->attr_in : vs_slots, lists, gs_size, last, slots);
     }
     if (prims.empty()) return;
+    c.prims_generated += prims.size();
+    if (capture) transform_feedback(c, slots.size(), capture_at);
+    if (!visible) return;
 
     // Drawable area
     Rect area{0, 0, 0x4000, 0x4000};
@@ -1218,6 +1227,30 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
     if (s.depth_kind) area.clip(0, 0, s32(s.depth.width / s.sx), s32(s.depth.height / s.sy));
     if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
     raster(c, s, area);
+}
+
+/// Appends vertex outputs of the assembled primitives to the bound buffers. The captured words of
+/// every vertex start at `first`, one buffer after the other.
+void Renderer::Impl::transform_feedback(Channel& c, size_t stride, size_t first) {
+    u32* r = c.r3d;
+    struct Target { u64 addr; u32 size, stride, count; size_t from; bool on; } t[4];
+    for (u32 b = 0; b < 4; b++) {
+        const u32* q = &r[0xe0 + b * 8];
+        t[b] = {u64(q[1] & 0xff) << 32 | q[2], q[3], r[0x1c2 + b * 4], std::min(r[0x1c1 + b * 4], 128u), first, false};
+        t[b].on = (q[0] & 1) && t[b].count;
+        first += t[b].count;
+    }
+    for (const PrimIndex& p : prims) {
+        u32 n = p.v[1] == ~0u ? 1 : p.v[2] == ~0u ? 2 : 3;
+        for (u32 b = 0; b < 4; b++) if (t[b].on && u64(r[0xe4 + b * 8]) + u64(n) * t[b].stride > t[b].size) return;
+        for (u32 b = 0; b < 4; b++) if (t[b].on) for (u32 k = 0; k < n; k++) {
+            const u32* v = &verts[p.v[k] * stride + t[b].from];
+            for (u32 i = 0; i < t[b].count && i * 4 + 4 <= t[b].stride; i++)
+                if ((r[0xa00 + b * 32 + i / 4] >> (i % 4 * 8) & 255) != 255) c.as->write32(t[b].addr + r[0xe4 + b * 8] + i * 4, v[i]);
+            r[0xe4 + b * 8] += t[b].stride;
+        }
+        c.prims_captured++;
+    }
 }
 
 void Renderer::Impl::clear(Channel& c, u32 what) {
@@ -1239,13 +1272,37 @@ void Renderer::Impl::clear(Channel& c, u32 what) {
             for (s32 y = y0 + k * 32; y < std::min(y1, y0 + k * 32 + 32); y++) { u8* row = base + l.y[size_t(y)]; for (s32 x = x0; x < x1; x++) fn(row + l.x[size_t(x)]); }
         });
     };
+    // Surfaces are contiguous in 16-byte pieces, so whole pixels can be written that many at a time.
+    auto fill = [&](const Surface& s, const u8* px, u32 bpp) {
+        u8 wide[16];
+        for (u32 i = 0; i < 16; i++) wide[i] = px[i % bpp];
+        s32 x0 = area.x0 * s32(sx), x1 = std::min<s32>(area.x1 * s32(sx), s32(s.width)), y0 = area.y0 * s32(sy), y1 = std::min<s32>(area.y1 * s32(sy), s32(s.height)), n = 16 / s32(bpp);
+        if (x0 >= x1 || y0 >= y1 || layer >= s.layers) return;
+        u8* base = s.row(layer);
+        const Layout& l = *s.layout;
+        parallel_for((y1 - y0 + 31) / 32, [&](int k, int) {
+            for (s32 y = y0 + k * 32; y < std::min(y1, y0 + k * 32 + 32); y++) {
+                u8* row = base + l.y[size_t(y)];
+                s32 x = x0;
+                for (; x < x1 && x % n; x++) std::memcpy(row + l.x[size_t(x)], px, bpp);
+                for (; x + n <= x1; x += n) std::memcpy(row + l.x[size_t(x)], wide, 16);
+                for (; x < x1; x++) std::memcpy(row + l.x[size_t(x)], px, bpp);
+            }
+        });
+    };
     if (what & 3) {
         Surface s = depth_target(c);
         if (s.base) {
             float z = quantize(s.format, c.f3d(0x364));
             u8 st = u8(r[0x368]), wm = r[0x43e] & 1 ? u8(r[0x4e7]) : 255;
             u32 kind = s.format;
-            rows(s, [=](u8* p) {
+            bool has_stencil = stencil_ptr(kind, reinterpret_cast<u8*>(&st)) != nullptr;
+            if ((what & 1) && (!has_stencil || ((what & 2) && wm == 255)) && s.bpp <= 4) {
+                u8 px[8] = {};
+                store_depth(kind, px, z);
+                if (u8* q = stencil_ptr(kind, px)) *q = st;
+                fill(s, px, s.bpp);
+            } else rows(s, [=](u8* p) {
                 if (what & 1) store_depth(kind, p, z);
                 if (what & 2) if (u8* q = stencil_ptr(kind, p)) *q = u8((*q & ~wm) | (st & wm));
             });
@@ -1263,7 +1320,7 @@ void Renderer::Impl::clear(Channel& c, u32 what) {
         pack_color(s.format, v, px);
         u32 bpp = s.bpp;
         if (mask == 15 || (s.cf.kind > 2 && mask == 7)) {
-            if (bpp == 4) { u32 w; std::memcpy(&w, px, 4); rows(s, [=](u8* p) { std::memcpy(p, &w, 4); }); }
+            if (16 % bpp == 0) fill(s, px, bpp);
             else rows(s, [&px, bpp](u8* p) { std::memcpy(p, px, bpp); });
         } else rows(s, [&](u8* p) { float o[4]; unpack_color(s.format, p, o); for (u32 k = 0; k < 4; k++) if (mask >> k & 1) o[k] = v[k]; pack_color(s.format, o, p); });
     }
@@ -1282,7 +1339,7 @@ void Renderer::Impl::compute(Channel& c, const u32* r, u64 qmd) {
     };
     next_texture_epoch();
     u64 code = u64(r[0x582] & 0xff) << 32 | r[0x583];
-    const Program* p = program(c, code + q[8], true);
+    const Program* p = program(c, code, q[8], true);
     u32 gx = q[12], gy = q[13] & 0xffff, gz = q[13] >> 16;
     if (!p || u64(gx) * gy * gz > 1u << 26) { finish(); return; }
     Env& e = env[0];

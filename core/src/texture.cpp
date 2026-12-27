@@ -319,8 +319,8 @@ u8* Texture::texel_ptr(u32 level, u32 x, u32 y, u32 z) const {
 /// Channels in storage order, before the view's swizzle.
 static bool raw_channels(const Texture& t, const u8* p, u32 out[4]) {
     switch (t.format) {
-    case 0x29: { u32 v = load<u32>(p); out[0] = v >> 24; out[1] = std::bit_cast<u32>(float(double(v & 0xffffff) / 0xffffff)); return true; }
-    case 0x2a: case 0x2b: { u32 v = load<u32>(p); out[0] = std::bit_cast<u32>(float(double(v >> 8) / 0xffffff)); out[1] = v & 255; return true; }
+    case 0x29: { u32 v = load<u32>(p); out[0] = v & 255; out[1] = std::bit_cast<u32>(float(double(v >> 8) / 0xffffff)); return true; }
+    case 0x2a: case 0x2b: { u32 v = load<u32>(p); out[0] = std::bit_cast<u32>(float(double(v & 0xffffff) / 0xffffff)); out[1] = v >> 24; return true; }
     case 0x2f: out[0] = load<u32>(p); return true;
     case 0x05: case 0x30: out[0] = load<u32>(p); out[1] = p[4]; return true;
     case 0x3a: out[0] = out[1] = std::bit_cast<u32>(float(load<u16>(p)) / 65535); return true;
@@ -560,6 +560,19 @@ static f4 sample_level(const Texture& t, const Sampler& s, const SampleArgs& a, 
     float fx = x - float(xi), fy = y - float(yi);
     if (!(fx >= 0 && fx <= 1)) fx = 0;
     if (!(fy >= 0 && fy <= 1)) fy = 0;
+    if (t.rgba8 && !t.srgb && !vol && !a.compare && h > 1 && t.swizzle[0] == 2 && t.swizzle[1] == 3 && t.swizzle[2] == 4 && t.swizzle[3] == 5) {
+        // The usual case: plain RGBA textures.
+        int x0 = wrap(wu, xi + a.ox, w), x1 = wrap(wu, xi + 1 + a.ox, w), y0 = wrap(wv, yi + a.oy, h), y1 = wrap(wv, yi + 1 + a.oy, h);
+        if ((x0 | x1 | y0 | y1) >= 0) {
+            const u8* base = t.texel_ptr(level, 0, 0, c.layer);
+            const u8 *r0 = base + l.l.y[size_t(y0)], *r1 = base + l.l.y[size_t(y1)];
+            u32 o0 = l.l.x[size_t(x0)], o1 = l.l.x[size_t(x1)];
+            auto px = [](const u8* q) { u32 v = load<u32>(q); return __builtin_convertvector((u4{v, v >> 8, v >> 16, v >> 24} & 255u), f4); };
+            f4 a0 = px(r0 + o0), a1 = px(r0 + o1), b0 = px(r1 + o0), b1 = px(r1 + o1);
+            f4 top = a0 + (a1 - a0) * fx, bot = b0 + (b1 - b0) * fx;
+            return (top + (bot - top) * fy) * (1 / 255.0f);
+        }
+    }
     auto plane = [&](int k) {
         f4 a0 = get(xi, yi, k), a1 = get(xi + 1, yi, k), top = a0 + (a1 - a0) * fx;
         if (h == 1 && fy == 0) return top;

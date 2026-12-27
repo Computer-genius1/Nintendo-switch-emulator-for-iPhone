@@ -54,8 +54,8 @@ struct Program {
     s16 input_index[256];
     std::vector<u16> attr_in, attr_out;       // words read / written by vertex stages
 };
-/// Decodes a program at a GPU address. `header` tells whether it starts with a graphics shader header.
-std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute);
+/// Decodes a program at a GPU address; `segment` is where the code segment starts. `header` tells whether it starts with a graphics shader header.
+std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute, u64 segment);
 
 struct CbView { const u8* p = nullptr; u32 size = 0; };
 /// Resources shared by all threads of a draw or dispatch.

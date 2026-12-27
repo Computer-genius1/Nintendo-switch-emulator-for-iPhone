@@ -36,7 +36,7 @@ struct ImportError: LocalizedError {
 
     static let packagedGame = ImportError(
         title: "Commercial games aren't supported",
-        message: "This is a packaged game (NSP or XCI). Those are encrypted and draw with the console's graphics chip, which Lantern doesn't emulate yet. Lantern runs homebrew programs, which end in .nro.")
+        message: "This is a packaged game (NSP or XCI). Those are encrypted and need the console's complete operating system, which Lantern doesn't provide. Lantern runs homebrew programs, which end in .nro.")
     static let unknown = ImportError(
         title: "Not a homebrew program",
         message: "Lantern runs homebrew programs, which end in .nro. If you downloaded a ZIP, open it in the Files app first and use the .nro file inside.")

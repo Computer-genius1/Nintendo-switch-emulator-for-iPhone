@@ -2,8 +2,8 @@
 
 Drop a homebrew game (`.nro`) onto the app and it starts playing.
 
-Everything here is written from scratch: the ARM CPU interpreter, the operating system layer, and the
-iPhone app. It is not based on any other emulator. It needs no JIT, no keys and no firmware files.
+Everything here is written from scratch: the ARM CPU interpreter, the graphics chip, the operating
+system layer, and the iPhone app. It is not based on any other emulator. It needs no JIT, no keys and no firmware files.
 
 ## What works, and what doesn't
 
@@ -12,9 +12,9 @@ iPhone app. It is not based on any other emulator. It needs no JIT, no keys and 
 | Homebrew programs that draw in software | Yes |
 | Buttons, sticks, touch, game controllers | Yes |
 | Sound, clock, saving to the emulated SD card, bundled assets | Yes |
-| Homebrew that uses the GPU (OpenGL, deko3d, most SDL2 games) | **Not yet**, needs GPU emulation |
+| Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Networking, motion, rumble | Not yet |
-| Commercial games (NSP, XCI) | **No**. They are encrypted, need GPU emulation and most of the console's operating system |
+| Commercial games (NSP, XCI) | **No**. They are encrypted and need most of the console's operating system |
 
 The app says so clearly when you add something it can't run. A small original game, *Firefly Lantern*, is built in
 so that you can try it straight away.
@@ -43,9 +43,9 @@ choose your team under Signing, and run.
 |---|---|
 | `core/` | The emulator in portable C++20, with a C interface in `core/include/emulator.h` |
 | `ios/` | The iPhone app (SwiftUI) |
-| `guest/` | Programs that run *inside* the emulator: the demo and a self test, with prebuilt copies |
+| `guest/` | Programs that run *inside* the emulator: the demo, a system test and a GPU test, with prebuilt copies |
 | `tools/emu.cpp` | Runs a program without a screen, for testing |
-| `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system; damaged files check robustness |
+| `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip; damaged files check robustness |
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
@@ -53,6 +53,7 @@ tests/run_difftest.sh && tests/run_guest_tests.sh build/emu
 build/emu game.nro --ms 3000 --shot frame.ppm
 ```
 
-The core needs Clang. Rebuilding the guest programs needs [devkitPro](https://devkitpro.org) with `switch-dev`.
+The core needs Clang. Rebuilding the guest programs needs [devkitPro](https://devkitpro.org) with `switch-dev`, and
+`switch-mesa` and `switch-glad` for the GPU test.
 
 This project is not affiliated with or endorsed by Nintendo. Only run software you have the right to use.

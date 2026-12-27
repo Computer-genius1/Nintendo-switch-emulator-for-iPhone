@@ -85,7 +85,7 @@ public:
     ConstBuf cb[5][18];
     u32 attr_const[32][4];
     u32 instance = 0;
-    u64 samples_passed = 0;
+    u64 samples_passed = 0, prims_generated = 0, prims_captured = 0;
     System& sys;
 
     u64 addr3d(u32 r) const { return (u64(r3d[r] & 0xff) << 32) | r3d[r + 1]; }

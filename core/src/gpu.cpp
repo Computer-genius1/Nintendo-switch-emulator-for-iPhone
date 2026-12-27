@@ -144,7 +144,8 @@ void Channel::method3d(u32 m, u32 v) {
     case 0x674: if (condition()) renderer_->clear(*this, v); break;
     case 0x8c4: r3d[0xd00] = shadow_[0xd00] = 1; break;       // register write request: acknowledge
     case 0x6c3: semaphore(r3d); break;
-    case 0x54c: if (v == 1) samples_passed = 0; break;
+    case 0x54c: if (v == 1) samples_passed = 0; else if (v == 0x12) prims_generated = 0; else if (v == 0x10 || v == 0xb) prims_captured = 0; break;
+    case 0x48f: if (r3d[0x4c6] && condition()) renderer_->draw(*this, r3d[0x586] & 0xffff, 0, (v - r3d[0x4e9]) / r3d[0x4c6], false); break;     // draw what transform feedback wrote
     case 0x586:
         if (v >> 26 & 1) instance++;
         else if (!(v >> 27 & 1)) instance = 0;
@@ -264,7 +265,16 @@ void Channel::semaphore(u32* r) {
     if (op == 0) write_semaphore(addr, r[0x6c2], v >> 28 & 1);
     else if (op == 2) {
         u32 sel = v >> 23 & 31;
-        write_semaphore(addr, sel == 0x15 ? samples_passed : sel == 0 ? r[0x6c2] : 0, v >> 28 & 1);
+        u64 value = 0;
+        switch (sel) {
+        case 0: value = r[0x6c2]; break;
+        case 0x02: value = u64(u32(samples_passed)) << 32 | r[0x6c2]; break;                       // 32-bit counts follow the sequence number
+        case 0x1a: value = u64(r3d[0xe4 + (v >> 5 & 3) * 8]) << 32 | r[0x6c2]; break;              // end of the captured data
+        case 0x15: value = samples_passed; break;
+        case 0x12: value = prims_generated; break;
+        case 0x0b: value = prims_captured; break;
+        }
+        write_semaphore(addr, value, v >> 28 & 1);
     }
 }
 

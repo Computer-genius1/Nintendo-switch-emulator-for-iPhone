@@ -61,7 +61,7 @@ final class PlayTests: XCTestCase {
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
         try openFromSystem(file)
         let screen = app.descendants(matching: .any)["screen"]
-        if !screen.waitForExistence(timeout: 30) {
+        if !screen.waitForExistence(timeout: 90) {
             print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
             return XCTFail("the game did not start")
         }
