@@ -15,6 +15,12 @@ final class PlayTests: XCTestCase {
         app.launch()
         return app
     }
+    /// Asks tests/serve_open_requests.sh to open the file through iOS, and accepts the system's prompt if there is one.
+    private func openFromSystem(_ file: URL) throws {
+        try file.path.write(toFile: "/tmp/lantern-open-request", atomically: true, encoding: .utf8)
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if prompt.waitForExistence(timeout: 5) { prompt.tap() }
+    }
     private func frames(_ screen: XCUIElement) -> Int { Int(screen.value as? String ?? "") ?? 0 }
 
     func testDemoPlays() {
@@ -53,7 +59,7 @@ final class PlayTests: XCTestCase {
         try FileManager.default.copyItem(at: demo, to: file)
         let app = launch()
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
-        app.open(file)
+        try openFromSystem(file)
         let screen = app.descendants(matching: .any)["screen"]
         if !screen.waitForExistence(timeout: 30) {
             print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
@@ -69,7 +75,7 @@ final class PlayTests: XCTestCase {
         // A packaged commercial game gets an explanation. Only the file signature matters here.
         let packaged = FileManager.default.temporaryDirectory.appendingPathComponent("packaged.nro")
         try (Data("PFS0".utf8) + Data(count: 1000)).write(to: packaged)
-        app.open(packaged)
+        try openFromSystem(packaged)
         XCTAssertTrue(app.alerts["Commercial games aren't supported"].waitForExistence(timeout: 10))
         keep("4-unsupported")
     }

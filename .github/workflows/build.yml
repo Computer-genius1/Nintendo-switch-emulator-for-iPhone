@@ -47,6 +47,7 @@ jobs:
         run: |
           set -o pipefail
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          tests/serve_open_requests.sh "$id" & trap "kill $!" EXIT
           xcodebuild -project ios/Lantern.xcodeproj -scheme Lantern -destination "id=$id" -derivedDataPath build/sim -resultBundlePath build/result.xcresult test | grep -E "error: |FRAMES|LAYOUT|SCREEN|Test Case|TEST|BUILD"
       - name: Collect screenshots
         if: always()
