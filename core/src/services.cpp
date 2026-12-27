@@ -1,4 +1,5 @@
 // High-level implementations of the system services homebrew relies on.
+#include "gpu.h"
 #include "system.h"
 #include <algorithm>
 #include <cmath>
@@ -245,20 +246,150 @@ Result display_service(IpcContext& c) {
     return unknown_command(c, "vi");
 }
 
-// ---- Graphics driver: memory handles and fences only; there is no GPU yet ----
+// ---- Graphics driver ----
 struct NvDriver : Service {
-    std::map<u32, std::string> files;
+    struct File {
+        std::string path;
+        std::shared_ptr<gpu::AddressSpace> as;
+        std::shared_ptr<gpu::Channel> channel;
+    };
+    std::map<u32, File> files;
     u32 next = 1;
     const char* name() const override { return "nvdrv"; }
+    static bool known(const std::string& p) {
+        return p == "/dev/nvmap" || p == "/dev/nvhost-ctrl" || p == "/dev/nvhost-ctrl-gpu" || p == "/dev/nvhost-as-gpu" || p == "/dev/nvhost-gpu";
+    }
+    static u32 next_syncpt(System& sys) { return sys.next_syncpt < 192 ? sys.next_syncpt++ : 191; }
 
-    u32 ioctl(System& sys, u32 fd, u32 req, std::vector<u8>& d) {
+    // GPU address spaces
+    u32 address_space(System& sys, File& f, u32 nr, std::vector<u8>& d) {
+        auto rd = [&](size_t o) { u32 v = 0; if (o + 4 <= d.size()) std::memcpy(&v, &d[o], 4); return v; };
+        auto rd64 = [&](size_t o) { return rd(o) | u64(rd(o + 4)) << 32; };
+        auto wr64 = [&](size_t o, u64 v) { if (o + 8 <= d.size()) std::memcpy(&d[o], &v, 8); };
+        gpu::AddressSpace& as = *f.as;
+        switch (nr) {
+        case 1: { auto c = files.find(rd(0)); if (c == files.end() || !c->second.channel) return 4; c->second.channel->as = f.as; return 0; }
+        case 2: {
+            u64 size = u64(rd(0)) * rd(4), a = as.alloc(size, rd(8) & 1 ? 0 : std::max<u64>(rd64(16), rd(4)), rd(8) & 1 ? rd64(16) : 0);
+            if (!a) return 6;
+            wr64(16, a);
+            return 0;
+        }
+        case 3: {
+            u64 a = rd64(0), size = u64(rd(8)) * rd(12);
+            for (auto it = as.mappings.lower_bound(a); it != as.mappings.end() && it->first < a + size;) it = as.mappings.erase(it);
+            as.unmap(a, size);
+            as.free(a);
+            return 0;
+        }
+        case 5: {
+            auto it = as.mappings.find(rd64(0));
+            if (it == as.mappings.end()) return 0;
+            as.unmap(it->first, it->second.size);
+            if (it->second.owns) as.free(it->first);
+            as.mappings.erase(it);
+            return 0;
+        }
+        case 6: {
+            u32 flags = rd(0), handle = rd(8);
+            u64 offset = rd64(16), size = rd64(24), at = rd64(32);
+            if (flags & 0x100) {         // change part of an existing mapping
+                auto it = as.mappings.upper_bound(at);
+                if (it == as.mappings.begin()) return 4;
+                --it;
+                if (at + offset + size > it->first + it->second.size) return 4;
+                return 0;                // only the memory kind changes, which has no effect here
+            }
+            auto m = sys.display.maps.find(handle);
+            if (m == sys.display.maps.end() || !m->second.addr) return 4;
+            u64 total = (u64(m->second.size) + 0xfff) & ~0xfffull;
+            if (offset & 0xfff || offset >= total) return 4;
+            if (!size) size = total - offset;
+            size = (size + 0xfff) & ~0xfffull;
+            if (size > total - offset) return 4;
+            bool fixed = flags & 1;
+            if (!fixed) at = as.alloc(size, std::max<u64>(rd(12), 0x10000));
+            if (!at || at & 0xfff) return 6;
+            u64 cpu = m->second.addr + offset;
+            as.map(at, size, [&](u64 off) { return sys.kernel.mem.host_ptr(cpu + off); });
+            as.mappings[at] = {size, handle, offset, !fixed};
+            wr64(32, at);
+            return 0;
+        }
+        case 8: {
+            struct { u64 offset; u32 page, pad; u64 pages; } r[2] = {{0x4000000, 0x1000, 0, 0x3fbfff}, {0x400000000, 0x10000, 0, 0xfbffff}};
+            if (d.size() >= 16 + sizeof r) std::memcpy(&d[16], r, sizeof r);
+            return 0;
+        }
+        case 9: return 0;
+        }
+        return 1;
+    }
+    // Command submission: work is finished by the time the call returns.
+    u32 channel(System& sys, File& f, u32 req, std::vector<u8>& d, const std::vector<u8>& extra) {
+        auto rd = [&](size_t o) { u32 v = 0; if (o + 4 <= d.size()) std::memcpy(&v, &d[o], 4); return v; };
+        auto wr = [&](size_t o, u32 v) { if (o + 4 <= d.size()) std::memcpy(&d[o], &v, 4); };
+        gpu::Channel& ch = *f.channel;
+        switch (req & 0xffff) {
+        case 0x4801: case 0x4803: case 0x480b: case 0x480c: case 0x480d: case 0x4714: return 0;
+        case 0x4809: wr(8, 1); wr(12, 0); return 0;
+        case 0x4808: case 0x481b: {
+            u32 n = rd(8), flags = rd(12), value = rd(20), before = sys.syncpts[ch.syncpt];
+            const std::vector<u8>& list = (req & 0xff) == 8 ? d : extra;
+            size_t at = (req & 0xff) == 8 ? 24 : 0;
+            if (at > list.size() || n > (list.size() - at) / 8) return 4;
+            if (!ch.as) return 4;
+            for (u32 i = 0; i < n; i++) { u64 e; std::memcpy(&e, &list[at + i * 8], 8); ch.submit(e); }
+            if (flags & 0x100) before += value;
+            u32& now = sys.syncpts[ch.syncpt];
+            if (s32(before - now) > 0) now = before;
+            wr(16, ch.syncpt); wr(20, now);
+            return 0;
+        }
+        case 0x4816: case 0x4817: std::fill(d.begin(), d.end(), u8(0)); return 0;
+        case 0x481a: wr(12, ch.syncpt); wr(16, sys.syncpts[ch.syncpt]); return 0;
+        }
+        return 1;
+    }
+    u32 gpu_info(System& sys, u32 nr, std::vector<u8>& d) {
+        auto put = [&](size_t at, const void* p, size_t n) { if (at + n <= d.size()) std::memcpy(&d[at], p, n); };
+        switch (nr) {
+        case 1: { u32 v = 0x1000; put(0, &v, 4); return 0; }
+        case 2: { const u32 v[] = {0x20, 0x20, 0x400, 0x800, 0x20, 0x20, 0xc0, 0x20, 0x40, 0x10}; put(0, v, sizeof v); return 0; }
+        case 3: case 4: return 0;
+        case 5: {
+            struct {
+                u32 arch = 0x120, impl = 0xb, rev = 0xa1, gpcs = 1;
+                u64 l2 = 0x40000, on_board = 0;
+                u32 tpcs = 2, bus = 0x20, big_page = 0x20000, compression_page = 0x20000, pde = 0x1b, big_pages = 0x30000, gpc_mask = 1, sm = 0x503, spa = 0x503,
+                    warps = 0x80, va_bits = 0x28, reserved = 0;
+                u64 flags = 0x55;
+                u32 twod = 0x902d, threed = 0xb197, compute = 0xb1c0, gpfifo = 0xb06f, inline_class = 0xa140, dma = 0xb0b5, fbps = 1, fbp_en = 0, ltc = 2, lts = 1,
+                    tex_per_tpc = 0, max_gpc = 1, rop0 = 0x21d70, rop1 = 0;
+                u64 name = 0x6230326d67, reserved2 = 0;
+            } c;
+            static_assert(sizeof c == 0xa0);
+            u64 size = sizeof c;
+            put(0, &size, 8);
+            put(16, &c, sizeof c);
+            return 0;
+        }
+        case 6: { u32 v = 3; put(d.size() >= 20 ? 16 : 8, &v, 4); return 0; }
+        case 0x14: { const u32 v[] = {7, 1}; put(0, v, 8); return 0; }
+        case 0x1c: { u64 t = sys.kernel.now_ns(); put(0, &t, 8); return 0; }
+        }
+        return 1;
+    }
+
+    u32 ioctl(System& sys, u32 fd, u32 req, std::vector<u8>& d, const std::vector<u8>& extra) {
         auto it = files.find(fd);
         if (it == files.end()) return 4;
         auto rd = [&](size_t o) { u32 v = 0; if (o + 4 <= d.size()) std::memcpy(&v, &d[o], 4); return v; };
         auto wr = [&](size_t o, u32 v) { if (o + 4 <= d.size()) std::memcpy(&d[o], &v, 4); };
         Display& disp = sys.display;
+        const std::string& path = it->second.path;
         u32 nr = req & 0xff;
-        if (it->second == "/dev/nvmap") {
+        if (path == "/dev/nvmap") {
             if (nr == 1) { u32 h = disp.next_map++; disp.maps[h].size = rd(0); wr(4, h); return 0; }
             u32 h = nr == 0xe ? rd(4) : rd(0);
             auto m = disp.maps.find(h);
@@ -270,23 +401,33 @@ struct NvDriver : Service {
             case 9: { u32 p = rd(4); wr(8, p == 1 ? m->second.size : p == 2 ? m->second.align : p == 5 ? m->second.kind : p == 4 ? 0x40000000 : 0); return 0; }
             case 0xe: wr(0, h); return 0;
             }
-        } else if (it->second == "/dev/nvhost-ctrl") {
-            if (nr >= 0x14 && nr <= 0x20) return 0;   // nothing is ever pending
+        } else if (path == "/dev/nvhost-ctrl") {
+            u32 id = rd(0);
+            if (nr == 0x14 && id < 192) { wr(4, sys.syncpts[id]); return 0; }
+            if (nr == 0x15 && id < 192) { sys.syncpts[id]++; return 0; }
+            if (nr >= 0x14 && nr <= 0x20) return 0;   // submitted work is always complete already
         }
-        sys.log_once("unimplemented ioctl " + it->second + " 0x" + hex(req));
-        return 1;
+        u32 e = 1;
+        if (it->second.as) e = address_space(sys, it->second, nr, d);
+        else if (it->second.channel) e = channel(sys, it->second, req, d, extra);
+        else if (path == "/dev/nvhost-ctrl-gpu") e = gpu_info(sys, nr, d);
+        if (e) sys.log_once("graphics driver request failed: " + path + " 0x" + hex(req) + ", error " + std::to_string(e));
+        return e;
     }
     Result handle(IpcContext& c) override {
         switch (c.command) {
         case 0: {
             auto raw = c.read_buf(0);
             std::string path(raw.begin(), std::find(raw.begin(), raw.end(), 0));
-            if (path != "/dev/nvmap" && path != "/dev/nvhost-ctrl") {
-                c.sys.log_once("graphics device " + path + " is not supported: this program needs GPU emulation");
+            if (!known(path)) {
+                c.sys.log_once("graphics device " + path + " is not supported");
                 c.push<u32>(0); c.push<u32>(2);
                 return 0;
             }
-            files[next] = path;
+            File& f = files[next];
+            f.path = path;
+            if (path == "/dev/nvhost-as-gpu") f.as = std::make_shared<gpu::AddressSpace>();
+            if (path == "/dev/nvhost-gpu") { f.channel = std::make_shared<gpu::Channel>(c.sys); f.channel->syncpt = next_syncpt(c.sys); }
             c.push<u32>(next++); c.push<u32>(0);
             return 0;
         }
@@ -294,7 +435,7 @@ struct NvDriver : Service {
             u32 req = c.arg<u32>(4);
             auto d = c.read_buf(0);
             d.resize(req >> 16 & 0x3fff);
-            u32 e = ioctl(c.sys, c.arg<u32>(0), req, d);
+            u32 e = ioctl(c.sys, c.arg<u32>(0), req, d, c.command == 11 ? c.read_buf(1) : std::vector<u8>());
             if (req >> 31) c.write_buf(0, d.data(), d.size());
             return value<u32>(c, e);
         }

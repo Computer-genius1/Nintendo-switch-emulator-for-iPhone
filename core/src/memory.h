@@ -57,6 +57,11 @@ public:
     /// Kernel-side write that ignores the guest's write permission.
     void poke_block(u64 va, const void* in, u64 size);
     std::string read_string(u64 va, u64 max) const;
+    /// Host address behind a guest page, ignoring permissions. Backing memory is never freed, so it stays valid.
+    u8* host_ptr(u64 va) const {
+        u64 page = va >> kPageBits;
+        return page < kNumPages && host_[page] ? host_[page] + (va & kPageMask) : nullptr;
+    }
     const u8* fetch_page(u64 page) const { return page < kNumPages ? xtab_[page] : nullptr; }
 
     /// Bumped whenever cached decoded instructions might be stale.

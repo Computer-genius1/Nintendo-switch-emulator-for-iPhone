@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 option(SANITIZE "Build with address and undefined behaviour sanitizers" OFF)
 # Fusing a*b+c would change guest floating point results on ARM hosts.
-add_compile_options(-Wall -Wextra -ffp-contract=off)
+add_compile_options(-Wall -Wextra -Wno-pass-failed -ffp-contract=off)
 if(SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   # compiler-rt supplies the 128-bit overflow helper that libgcc lacks.

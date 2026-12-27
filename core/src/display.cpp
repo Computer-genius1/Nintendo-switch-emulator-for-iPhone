@@ -77,7 +77,13 @@ std::vector<u8> Display::transact(u32 code, const std::vector<u8>& parcel) {
     case 7: {   // queue
         slot = in.i32();
         bool ok = valid(Slot::Dequeued);
-        if (ok) { slots[slot].state = Slot::Queued; queue.push_back(slot); }
+        if (ok) {
+            auto info = in.flat();
+            for (u32 i = 0; i < 4; i++) slots[slot].crop[i] = s32(field(info, 12 + i * 4));
+            slots[slot].transform = field(info, 32);
+            slots[slot].state = Slot::Queued;
+            queue.push_back(slot);
+        }
         queue_info();
         return status_only(ok ? 0 : kBadValue);
     }
@@ -101,7 +107,7 @@ std::vector<u8> Display::transact(u32 code, const std::vector<u8>& parcel) {
         std::erase(free_order, slot);
         std::erase(queue, slot);
         slots[slot] = {};
-        if (in.i32()) { slots[slot] = {Slot::Free, in.flat()}; free_order.push_back(slot); }
+        if (in.i32()) { slots[slot].state = Slot::Free; slots[slot].gbuf = in.flat(); free_order.push_back(slot); }
         update_event();
         return status_only(0);
     }
@@ -115,7 +121,7 @@ void Display::vsync() {
     if (queue.empty()) return;
     int slot = queue.front();
     queue.pop_front();
-    present(slots[slot].gbuf);
+    present(slots[slot]);
     int configured = 0;
     for (int i = 0; i < 64; i++) {
         configured += slots[i].state != Slot::Empty;
@@ -127,7 +133,8 @@ void Display::vsync() {
 }
 
 /// Copies a finished surface out of guest memory, undoing the GPU's block-linear layout.
-void Display::present(const std::vector<u8>& g) {
+void Display::present(const Slot& slot) {
+    const std::vector<u8>& g = slot.gbuf;
     u32 map = field(g, 44), width = field(g, 92), height = field(g, 96), layout = field(g, 108), pitch = field(g, 112),
         offset = field(g, 120), bh = field(g, 128), format = field(g, 16);
     auto m = maps.find(map);
@@ -166,6 +173,21 @@ void Display::present(const std::vector<u8>& g) {
             }
         }
     } catch (GuestFault&) { sys.log_once("frame buffer is not mapped"); return; }
+    // Crop, then mirror: OpenGL programs hand over images whose first row is the bottom one.
+    u32 cx = 0, cy = 0, cw = width, ch = height;
+    const s32* c = slot.crop;
+    if (c[0] >= 0 && c[1] >= 0 && c[2] > c[0] && c[3] > c[1] && u32(c[2]) <= width && u32(c[3]) <= height) { cx = u32(c[0]); cy = u32(c[1]); cw = u32(c[2] - c[0]); ch = u32(c[3] - c[1]); }
+    bool mirror_x = slot.transform & 1, mirror_y = slot.transform & 2;
+    if (cw != width || ch != height || mirror_x || mirror_y) {
+        std::vector<u32> o(size_t(cw) * ch);
+        for (u32 y = 0; y < ch; y++) {
+            const u32* src = &img[size_t(cy + (mirror_y ? ch - 1 - y : y)) * width + cx];
+            u32* dst = &o[size_t(y) * cw];
+            if (mirror_x) std::reverse_copy(src, src + cw, dst); else std::copy(src, src + cw, dst);
+        }
+        img.swap(o);
+        width = cw; height = ch;
+    }
     std::lock_guard lock(sys.host_lock);
     sys.frame.width = width;
     sys.frame.height = height;

@@ -59,7 +59,7 @@ Result unknown_command(IpcContext& c, const char* svc);
 /// Display: buffer queue plus the surface memory handles behind it.
 struct Display {
     explicit Display(System& s) : sys(s), buffer_event(std::make_shared<KEvent>()), vsync_event(std::make_shared<KEvent>()) {}
-    struct Slot { enum S { Empty, Free, Dequeued, Queued, Front } state = Empty; std::vector<u8> gbuf; };
+    struct Slot { enum S { Empty, Free, Dequeued, Queued, Front } state = Empty; std::vector<u8> gbuf; s32 crop[4] = {}; u32 transform = 0; };
     struct NvMap { u32 size = 0; u64 addr = 0; u32 align = 0, kind = 0; };
     System& sys;
     std::shared_ptr<KEvent> buffer_event, vsync_event;
@@ -72,7 +72,7 @@ struct Display {
     std::vector<u8> transact(u32 code, const std::vector<u8>& parcel);
     void reset();
 private:
-    void present(const std::vector<u8>& gbuf);
+    void present(const Slot& slot);
 };
 struct AudioOut {
     struct Buf { u64 tag, addr, size; };
@@ -103,6 +103,7 @@ struct System {
     std::string sd_dir, rom_path;
     Kernel kernel;
     Display display;
+    u32 syncpts[192] = {}, next_syncpt = 32;   // graphics progress counters
     std::vector<std::weak_ptr<AudioOut>> audio;
     std::shared_ptr<KEvent> applet_event = std::make_shared<KEvent>();
     std::deque<u32> applet_messages;
