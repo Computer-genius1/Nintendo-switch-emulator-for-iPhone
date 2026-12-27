@@ -665,6 +665,7 @@ ServiceRef System::open_service(const std::string& n) {
     if (n == "acc:u0" || n == "acc:u1" || n == "acc:su") return service("acc", account);
     if (n == "psm") return service("psm", power);
     if (auto net = make_network_service(*this, n)) return net;
+    if (n == "hwopus") return make_opus_service();
     if (n == "pl:u" || n == "pl:s") return shared_font(*this);
     if (n == "audren:u") return make_audio_renderer_manager();
     if (n == "fsp-srv") return make_filesystem(*this);

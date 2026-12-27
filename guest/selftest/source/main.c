@@ -10,6 +10,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <switch.h>
+#include <math.h>
+#include <opus/opus_multistream.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -210,6 +212,7 @@ static void network(void) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; socklen_t n = sizeof a; char b[8] = {0};
     listener = socket(AF_INET, SOCK_STREAM, 0);
     CHECK("listen", listener >= 0 && !bind(listener, (struct sockaddr*)&a, sizeof a) && !listen(listener, 4) && !getsockname(listener, (struct sockaddr*)&a, &n) && a.sin_port);
+    if (listener < 0) { socketExit(); return; }  // no network allowed
     port = a.sin_port;
     Thread t; threadCreate(&t, echo_server, NULL, NULL, 0x10000, 0x2c, -2); threadStart(&t);
     int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
@@ -314,9 +317,43 @@ static void secure(void) {
     CHECK("trusted authorities", R_SUCCEEDED(rc) && R_SUCCEEDED(sslGetCertificates(list, size, &all, 1, &total)) && total > 50 && list[0].cert_data[0] == 0x30);
     free(list); sslExit(); socketExit();
 }
+/// Encodes a second of tones here and has the console decode it. The check value proves the packets were understood exactly.
+static bool opus_roundtrip(HwopusDecoder* d, OpusMSEncoder* e, int channels) {
+    enum { FRAME = 960, COUNT = 50 };
+    static s16 in[FRAME * 6], out[FRAME * 6]; static u8 packet[8 + 8000]; double signal[6] = {0}, energy[6] = {0}; bool ok = true;
+    for (int f = 0; f < COUNT; f++) {
+        for (int i = 0; i < FRAME; i++) for (int c = 0; c < channels; c++) in[i * channels + c] = (s16)(9000 * sin((f * FRAME + i) * (c == 5 ? 0.008 : 0.02 * (c + 1)))   /* the sixth channel is for bass */);
+        int n = opus_multistream_encode(e, in, FRAME, packet + 8, sizeof packet - 8); u32 range = 0;
+        opus_multistream_encoder_ctl(e, OPUS_GET_FINAL_RANGE(&range));
+        HwopusHeader h = {__builtin_bswap32(n), __builtin_bswap32(range)}; memcpy(packet, &h, 8);
+        s32 used = 0, samples = 0;
+        ok &= n > 0 && R_SUCCEEDED(hwopusDecodeInterleaved(d, &used, &samples, packet, n + 8, out, sizeof out)) && used == n + 8 && samples == FRAME;
+        if (f > 5) for (int i = 0; i < FRAME * channels; i++) { signal[i % channels] += (double)in[i] * in[i]; energy[i % channels] += (double)out[i] * out[i]; }
+    }
+    // A packet cut short or with a wrong check value is refused.
+    s32 used, samples; packet[7] ^= 1;
+    ok &= R_FAILED(hwopusDecodeInterleaved(d, &used, &samples, packet, sizeof packet, out, sizeof out)) && R_FAILED(hwopusDecodeInterleaved(d, &used, &samples, packet, 10, out, sizeof out));
+    for (int c = 0; c < channels; c++) {
+        double kept = energy[c] / signal[c];
+        if (kept < 0.9 || kept > 1.1) { char t[64]; snprintf(t, sizeof t, "opus channel %d keeps %d%%", c, (int)(kept * 100)); say(t); }
+        ok &= kept > 0.9 && kept < 1.1;
+    }
+    return ok;
+}
+static void opus(void) {
+    HwopusDecoder d = {0}, m = {0}; u8 stereo[2] = {0, 1}, map[6]; int err, streams, coupled;
+    OpusMSEncoder* e = opus_multistream_encoder_create(48000, 2, 1, 1, stereo, OPUS_APPLICATION_AUDIO, &err);
+    CHECK("opus stereo", e && R_SUCCEEDED(hwopusDecoderInitialize(&d, 48000, 2)) && opus_roundtrip(&d, e, 2));
+    hwopusDecoderExit(&d); if (e) opus_multistream_encoder_destroy(e);
+    e = opus_multistream_surround_encoder_create(48000, 6, 1, &streams, &coupled, map, OPUS_APPLICATION_AUDIO, &err);
+    CHECK("opus surround", e && R_SUCCEEDED(hwopusDecoderMultistreamInitialize(&m, 48000, 6, streams, coupled, map)) && opus_roundtrip(&m, e, 6));
+    hwopusDecoderExit(&m); if (e) opus_multistream_encoder_destroy(e);
+    HwopusDecoder bad = {0};
+    CHECK("opus bad settings", R_FAILED(hwopusDecoderInitialize(&bad, 44100, 2)) && R_FAILED(hwopusDecoderInitialize(&bad, 48000, 3)));
+}
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio(); system_services(); motion(); network(); secure();
+    threads(); files(); misc(); audio(); system_services(); motion(); network(); secure(); opus();
     say("DONE failures=%d", failures);
     return 0;
 }

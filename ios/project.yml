@@ -30,7 +30,7 @@ targets:
       - path: ../core/include
         group: Core
         buildPhase: none
-    dependencies: [{ target: MbedTLS }]
+    dependencies: [{ target: MbedTLS }, { target: Opus }]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.computer-genius1.lantern
@@ -38,7 +38,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridging.h
-        HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include $(SRCROOT)/../third_party/mbedtls/include
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include $(SRCROOT)/../third_party/mbedtls/include $(SRCROOT)/../third_party/opus/include
         OTHER_CFLAGS: -ffp-contract=off -fno-math-errno
         GCC_WARN_64_TO_32_BIT_CONVERSION: "NO"
         # The interpreter relies on optimised tail calls, so the core is optimised in every configuration.
@@ -76,6 +76,19 @@ targets:
     settings:
       base:
         HEADER_SEARCH_PATHS: $(SRCROOT)/../third_party/mbedtls/include $(SRCROOT)/../third_party/mbedtls/library
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
+        GCC_OPTIMIZATION_LEVEL: "3"
+  Opus:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ../third_party/opus
+        group: Opus
+        includes: ["celt/*", "silk/*", "src/*"]
+    settings:
+      base:
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../third_party/opus/include $(SRCROOT)/../third_party/opus/celt $(SRCROOT)/../third_party/opus/silk
+        GCC_PREPROCESSOR_DEFINITIONS: OPUS_BUILD VAR_ARRAYS HAVE_LRINT HAVE_LRINTF
         GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
         GCC_OPTIMIZATION_LEVEL: "3"
   LanternUITests:

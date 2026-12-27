@@ -169,5 +169,6 @@ ServiceRef make_audio_renderer_manager();
 ServiceRef make_applet_creator();
 ServiceRef make_network_service(System& sys, const std::string& name);      // null for other names
 ServiceRef make_ssl_service();
+ServiceRef make_opus_service();
 ServiceRef make_applet_storage(std::vector<u8> data);
 std::array<u64, 2> user_id();
