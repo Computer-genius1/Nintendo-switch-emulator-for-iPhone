@@ -4,6 +4,7 @@
 #include "system.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace gpu {
 void RendererDelete::operator()(Renderer* r) const { delete r; }
@@ -28,6 +29,22 @@ void Channel::submit(u64 entry) {
     std::vector<u32> buf(words);       // copied, because commands may overwrite their own memory
     as->read(va, buf.data(), u64(words) * 4);
     for (u32 w : buf) word(w);
+    run_held_draw();
+}
+void Channel::hold_draw(bool indexed, u32 first, u32 count) {
+    u32 prim = r3d[0x586] & 0xffff;
+    auto& h = held_;
+    if (h.on && h.indexed == indexed && h.prim == prim && h.first == first && h.count == count && instance == h.start + h.n) { h.n++; return; }
+    run_held_draw();
+    if (condition()) h = {true, indexed, prim, first, count, instance, 1};
+}
+void Channel::run_held_draw() {
+    if (!held_.on) return;
+    auto h = held_;
+    held_.on = false;
+    u32 now = std::exchange(instance, h.start);
+    renderer_->draw(*this, h.prim, h.first, h.count, h.indexed, nullptr, h.n);
+    instance = now;
 }
 
 void Channel::word(u32 w) {
@@ -53,6 +70,7 @@ void Channel::word(u32 w) {
 }
 
 void Channel::method(u32 sub, u32 m, u32 v, bool last) {
+    if (m < 0x40 || class_[sub] != 0xb197) run_held_draw();
     if (m < 0x40) {        // host methods, valid on every subchannel
         u32* h = regs_[1];
         h[m] = v;
@@ -117,6 +135,12 @@ void Channel::method3d(u32 m, u32 v) {
     case 0: case 1: shadow_[m] = v; break;
     case 3: v = shadow_[m]; break;
     }
+    if (held_.on) {
+        // Between two instances only the same draw is set up again.
+        bool same = m == 0x585 || m == 0x35e || m == 0x5f8 || (m == 0x586 && (v >> 26 & 1) && (v & 0xffff) == held_.prim) ||
+                    (m == (held_.indexed ? 0x5f7 : 0x35d) && v == held_.first);
+        if (!same) run_held_draw();
+    }
     r3d[m] = v;
     if (m >= 0x8e4 && m < 0x8f4) {         // constant buffer data
         u64 a = u64(r3d[0x8e1] & 0xff) << 32 | r3d[0x8e2];
@@ -157,8 +181,8 @@ void Channel::method3d(u32 m, u32 v) {
             pushed_indices_.clear();
         }
         break;
-    case 0x35e: if (condition()) renderer_->draw(*this, r3d[0x586] & 0xffff, r3d[0x35d], v, false); break;
-    case 0x5f8: if (condition()) renderer_->draw(*this, r3d[0x586] & 0xffff, r3d[0x5f7], v, true); break;
+    case 0x35e: hold_draw(false, r3d[0x35d], v); break;
+    case 0x5f8: hold_draw(true, r3d[0x5f7], v); break;
     case 0x57a: pushed_indices_.push_back(v); break;
     case 0x57b: inline_left_ = v & 0x3fffffff; break;
     case 0x57c: for (int i = 0; i < 2 && inline_left_; i++, inline_left_--) pushed_indices_.push_back(v >> (16 * i) & 0xffff); break;

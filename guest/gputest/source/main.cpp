@@ -337,6 +337,22 @@ static void test_geometry() {
     u16 idx[] = {0, 1, 2, 3, 0xffff, 0, 1, 2}; glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx, idx, GL_STATIC_DRAW); glEnable(GL_PRIMITIVE_RESTART); glPrimitiveRestartIndex(0xffff);
     target(); glDrawElementsInstancedBaseVertexBaseInstance(GL_TRIANGLE_STRIP, 8, GL_UNSIGNED_SHORT, nullptr, 1, 4, 3); glDisable(GL_PRIMITIVE_RESTART); read();
     check("indexed drawing, restart, base vertex and instance", count(0, 1, 0, 1) == 256 && want(33, 33, 0, 1, 0, 1));
+    // Instances of one pixel each: later ones cover earlier ones, attributes step every third instance, primitive numbers restart.
+    {
+        std::vector<float> step(4000); for (size_t i = 0; i < step.size(); i++) step[i] = float(i);
+        GLuint sb; glGenBuffers(1, &sb); glBindBuffer(GL_ARRAY_BUFFER, sb); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(step.size() * 4), step.data(), GL_STATIC_DRAW);
+        for (GLuint i = 0; i < 6; i++) if (i != 4) glDisableVertexAttribArray(i);
+        glVertexAttribPointer(4, 1, GL_FLOAT, 0, 0, nullptr); glVertexAttribDivisor(4, 3);
+        const char* vert = "layout(location=4) in float st; flat out ivec2 d; void main() { int n = gl_InstanceID % 4096; vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1); d = ivec2(gl_InstanceID, int(st)); gl_Position = vec4((vec2(n % 64, n / 64) + c) / 32.0 - 1.0, 0, 1); }";
+        for (int number = 0; number < 2; number++) {
+            std::string frag = std::string("flat in ivec2 d; out vec4 r; void main() { bool ok = d.y == d.x / 3 && d.x >= 4096") + (number ? " && gl_PrimitiveID < 2" : "") + "; r = vec4(ok ? 1 : 0, (d.x & 63) / 255.0, (d.x >> 6 & 63) / 255.0, 1); }";
+            glUseProgram(program(vert, frag.c_str())); target(); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 8192); read();
+            bool ok = true;
+            for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) ok &= want(x, y, 1, float(x) / 255, float(y) / 255, 1, 0.001f);
+            check(number ? "many instances with primitive numbers" : "many instances in order", ok);
+        }
+        glVertexAttribDivisor(4, 1); glDeleteBuffers(1, &sb);
+    }
     for (GLuint i = 0; i < 6; i++) glDisableVertexAttribArray(i);
     glVertexAttribDivisor(4, 0); glDeleteBuffers(1, &vb); glDeleteBuffers(1, &ib); glDeleteBuffers(1, &inst); glDeleteProgram(p);
     GLuint pt = program("void main() { gl_PointSize = 8; gl_Position = vec4(gl_VertexID == 0 ? -0.5 : 0.5, 0, 0, 1); }", "out vec4 o; void main() { o = vec4(gl_PointCoord, 0, 1); }"); glEnable(GL_PROGRAM_POINT_SIZE); glUseProgram(pt); target(); glDrawArrays(GL_POINTS, 0, 2); read();

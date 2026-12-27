@@ -12,6 +12,7 @@ struct Texture {
     struct Level { u32 w, h, d; u64 offset; Layout l; };
     bool ok = false, normalized = true, srgb = false, integer = false, rgba8 = false;
     u32 type = T2D, format = 0, comp[4] = {}, swizzle[4] = {}, bpp = 4, block_w = 1, block_h = 1;
+    u32 bytes8 = 0;                     // set for formats of one or two plain bytes
     u32 width = 1, height = 1, depth = 1, layers = 1;
     u32 base_level = 0, max_level = 0, base_layer = 0, sx = 1, sy = 1;
     float min_lod = 0;

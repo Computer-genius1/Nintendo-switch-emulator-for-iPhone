@@ -102,6 +102,11 @@ private:
     void semaphore(u32* r);
     void write_semaphore(u64 addr, u64 payload, bool one_word);
     bool condition();
+    /// A draw that waits for more instances: drivers send each instance as a draw of its own, and
+    /// running them together is far cheaper. Anything that could change the result runs it first.
+    struct { bool on = false, indexed = false; u32 prim = 0, first = 0, count = 0, start = 0, n = 0; } held_;
+    void hold_draw(bool indexed, u32 first, u32 count);
+    void run_held_draw();
     // Command stream position; a command may continue in the next submitted chunk.
     u32 cmd_mode_ = 0, cmd_sub_ = 0, cmd_method_ = 0, cmd_left_ = 0;
     bool cmd_first_ = false;

@@ -440,7 +440,7 @@ struct AttribSource {
     bool constant = true, integer = false, instanced = false;
     u32 value[4];
     u64 addr = 0, end = 0;
-    u32 stride = 0, size = 0, type = 0, element = 0, bytes = 0;
+    u32 stride = 0, size = 0, type = 0, element = 0, divisor = 0, bytes = 0;
     bool bgra = false;
     const u8* host = nullptr;
 };
@@ -596,13 +596,13 @@ struct Renderer::Impl {
     }
     bool raster_state(Channel& c, RasterState& s);
     void transform_feedback(Channel& c, size_t stride, size_t first);
-    void run_vertices(Channel& c, const Program& p, const std::vector<AttribSource>& attrs, const u32* index, u32 count, u32 id_offset,
+    void run_vertices(Channel& c, const Program& p, const std::vector<AttribSource>& attrs, const u32* index, u32 per_instance, u32 instances, u32 id_offset,
                       const std::vector<u16>& slots, std::vector<u32>& out);
     void run_tessellation(Channel& c, const Program* tcs, const Program& tes, const std::vector<u16>& in_slots, const std::vector<u32>& patches, u32 size, const std::vector<u16>& slots);
     void run_geometry(const Program& gs, const std::vector<u16>& in_slots, const std::vector<u32>& lists, u32 size, bool last, const std::vector<u16>& slots);
     void assemble(u32 prim, const u32* remap, const u32* seq, u32 count, bool last);
     void raster(Channel& c, const RasterState& s, Rect area);
-    void draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed);
+    void draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed, u32 instances);
     void clear(Channel& c, u32 what);
     void compute(Channel& c, const u32* r, u64 qmd);
 };
@@ -667,21 +667,28 @@ bool Renderer::Impl::raster_state(Channel& c, RasterState& s) {
     return true;
 }
 
-void Renderer::Impl::run_vertices(Channel& c, const Program& p, const std::vector<AttribSource>& attrs, const u32* index, u32 count, u32 id_offset,
+void Renderer::Impl::run_vertices(Channel& c, const Program& p, const std::vector<AttribSource>& attrs, const u32* index, u32 per_instance, u32 instances, u32 id_offset,
                                   const std::vector<u16>& slots, std::vector<u32>& out) {
     size_t stride = slots.size();
+    u32 count = per_instance * instances;
     out.resize(count * stride);
     parallel_for(int((count + kLanes - 1) / kLanes), [&](int chunk, int w) {
         FlushDenormals guard;
         Exec& e = worker(w).exec;
         if (e.in.size() < 256 * kLanes) e.in.resize(256 * kLanes);
         u32 base = u32(chunk) * kLanes, n = std::min(count - base, u32(kLanes));
-        for (const AttribSource& a : attrs) {
+        for (AttribSource a : attrs) {
             u32* d[4] = {e.input(0, a.slot), e.input(0, a.slot + 1u), e.input(0, a.slot + 2u), e.input(0, a.slot + 3u)};
-            for (u32 i = 0; i < n; i++) { u32 v[4]; fetch_attrib(a, *c.as, index[base + i], v); for (int k = 0; k < 4; k++) d[k][i] = v[k]; }
+            u32 first_element = a.element;
+            for (u32 i = 0; i < n; i++) {
+                u32 v[4], at = base + i;
+                if (a.instanced) a.element = first_element + (a.divisor ? (c.instance + at / per_instance) / a.divisor : 0);
+                fetch_attrib(a, *c.as, index[at % per_instance], v);
+                for (int k = 0; k < 4; k++) d[k][i] = v[k];
+            }
         }
         u32 *id = e.input(0, 0x2fc / 4), *inst = e.input(0, 0x2f8 / 4);
-        for (u32 i = 0; i < n; i++) { id[i] = index[base + i] - id_offset; inst[i] = c.instance; }
+        for (u32 i = 0; i < n; i++) { id[i] = index[(base + i) % per_instance] - id_offset; inst[i] = c.instance + (base + i) / per_instance; }
         for (u16 s : slots) std::memset(e.out[s], 0, sizeof e.out[s]);
         e.plain_stage();
         e.start(p, env[0], n == 64 ? ~0ull : (1ull << n) - 1);
@@ -1115,7 +1122,7 @@ void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area) {
     if (r[0x545] & 1) c.samples_passed += passed;
 }
 
-void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed) {
+void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed, u32 instances) {
     const u32* r = c.r3d;
     if (!count || !((r[0xdf] | r[0x1d1]) & 1)) return;
     next_texture_epoch();
@@ -1130,6 +1137,18 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
     if ((r[0x850] & 1) && !s.fs) return;
     bool capture = r[0x1d1] & 1, visible = raster_state(c, s) && (r[0xdf] & 1);
     if (!visible && !capture) return;
+    if (instances > 1) {
+        // Stages that pass whole primitives on, or look at their numbers, take instances one at a time.
+        bool alone = tes || gs || capture || vs->stores || pushed;
+        if (s.fs) for (auto& in : s.fs->inputs) alone |= in.slot == 24;
+        u32 most = alone ? 1 : std::max((1u << 17) / count, 1u);
+        if (instances > most) {
+            u32 start = c.instance;
+            for (u32 k = 0; k < instances; k += most) { c.instance = start + k; draw(c, prim, first, count, indexed, pushed, std::min(most, instances - k)); }
+            c.instance = start;
+            return;
+        }
+    }
 
     textures.begin(*c.as, c.addr3d(0x55d), r[0x55f], c.addr3d(0x557), r[0x559], r[0x48d] & 1);
     bind_env(c, env[0], c.cb[0], r[0x982] & 31);
@@ -1161,8 +1180,8 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
             a.bytes = attr_layout(a.size).bytes;
             a.integer = a.type == 3 || a.type == 4;
             a.instanced = r[0x620 + b] & 1;
-            u32 div = r[0x703 + b * 4];
-            a.element = r[0x50e] + (div ? c.instance / div : 0);
+            a.element = r[0x50e];
+            a.divisor = r[0x703 + b * 4];
             if (a.end > a.addr && a.end - a.addr < 1u << 30) a.host = c.as->span(a.addr, a.end - a.addr);
         } else if (!(f >> 6 & 1)) { a.value[0] = a.value[1] = a.value[2] = 0; a.value[3] = 0x3f800000; }
         attrs.push_back(a);
@@ -1218,7 +1237,7 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
     size_t capture_at = slots.size();
     if (capture) for (u32 b = 0; b < 4; b++) for (u32 i = 0; i < std::min(r[0x1c1 + b * 4], 128u); i++) slots.push_back(u8(r[0xa00 + b * 32 + i / 4] >> (i % 4 * 8)));
     const std::vector<u16>& vs_slots = tcs ? tcs->attr_in : tes ? tes->attr_in : gs ? gs->attr_in : slots;
-    run_vertices(c, *vs, attrs, unique_index.data(), u32(unique_index.size()), indexed ? r[0x50d] - r[0x446] : 0, vs_slots, verts);
+    run_vertices(c, *vs, attrs, unique_index.data(), u32(unique_index.size()), instances, indexed ? r[0x50d] - r[0x446] : 0, vs_slots, verts);
     std::vector<u32> lists;              // vertices of each patch or geometry shader input
     u32 begin = 0;
     for (u32 e : cuts) {
@@ -1248,6 +1267,15 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
         run_geometry(*gs, tes ? gs->attr_in : vs_slots, lists, gs_size, last, slots);
     }
     if (prims.empty()) return;
+    if (instances > 1) {
+        size_t n = prims.size();
+        prims.reserve(n * instances);
+        for (u32 k = 1; k < instances; k++) for (size_t i = 0; i < n; i++) {
+            PrimIndex p = prims[i];
+            for (u32* v : {&p.v[0], &p.v[1], &p.v[2], &p.prov}) if (*v != ~0u) *v += k * u32(unique_index.size());
+            prims.push_back(p);
+        }
+    }
     c.prims_generated += prims.size();
     if (capture) transform_feedback(c, slots.size(), capture_at);
     if (!visible) return;
@@ -1415,7 +1443,7 @@ void Renderer::Impl::compute(Channel& c, const u32* r, u64 qmd) {
 
 Renderer::Renderer() : impl(new Impl) {}
 Renderer::~Renderer() = default;
-void Renderer::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed) { impl->draw(c, prim, first, count, indexed, pushed); }
+void Renderer::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed, u32 instances) { impl->draw(c, prim, first, count, indexed, pushed, instances); }
 void Renderer::clear(Channel& c, u32 what) { impl->clear(c, what); }
 void Renderer::compute(Channel& c, const u32* regs, u64 qmd) { impl->compute(c, regs, qmd); }
 } // namespace gpu

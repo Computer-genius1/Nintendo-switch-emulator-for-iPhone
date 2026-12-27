@@ -8,7 +8,7 @@ for i in $(seq 100); do [ -e "$W/a/tls.txt" ] && break; sleep 0.1; done
 "$E" "$P/demo.nro" --sd "$W/b" --ms 4000 --touch 500:900,300 --press 3500:400 --shot "$W/shot.ppm" > "$W/demo" 2>&1 & d=$!
 "$E" "$P/gputest.nro" --ms 200000 > "$W/gpu" 2>&1 & g=$!
 wait $s || rc=1; wait $d || rc=1; wait $g || rc=1
-grep -q "DONE failures=0 passes=49" "$W/gpu" || { echo "GPU test failed"; grep -v PASS "$W/gpu"; rc=1; }
+grep -q "DONE failures=0 passes=51" "$W/gpu" || { echo "GPU test failed"; grep -v PASS "$W/gpu"; rc=1; }
 grep -q "DONE failures=0" "$W/self" && [ "$(grep -c PASS "$W/self")" = 77 ] && grep -q "low=0.50 high=0.75" "$W/self" || { echo "self test failed"; grep -v PASS "$W/self"; rc=1; }
 [ ! -e "$W/outside.txt" ] || { echo "guest escaped the SD folder"; rc=1; }
 # The demo draws, plays sound, and quits when PLUS is pressed.

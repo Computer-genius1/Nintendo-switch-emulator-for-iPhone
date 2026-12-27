@@ -388,6 +388,10 @@ f4 Texture::texel(u32 level, u32 x, u32 y, u32 z) const {
     if (block_w > 1) {
         const f4* b = decoded_block(*this, texel_ptr(level, x / block_w, y / block_h, z));
         std::memcpy(raw, &b[(y % block_h) * block_w + x % block_w], 16);
+    } else if (bytes8) {
+        const u8* p = texel_ptr(level, x, y, z);
+        for (u32 i = 0; i < bytes8; i++) raw[i] = std::bit_cast<u32>(float(p[i]) * (1 / 255.0f));
+        if (srgb) for (u32 i = 0; i < bytes8; i++) raw[i] = std::bit_cast<u32>(gpu::srgb.to_linear[p[i]]);
     } else {
         raw_channels(*this, texel_ptr(level, x, y, z), raw);
         if (srgb) for (int i = 0; i < 3; i++) raw[i] = std::bit_cast<u32>(srgb_to_linear(std::bit_cast<float>(raw[i])));
@@ -445,6 +449,7 @@ static std::unique_ptr<Texture> decode_tic(const std::array<u32, 8>& w) {
     case 0x3a: t->bpp = 2; break;
     }
     if (!t->bpp) return t;
+    if (Channels c = channels(t->format); c.n <= 2 && c.n == c.bytes && c.bits[0] == 8 && t->comp[0] == Unorm && (c.n == 1 || t->comp[1] == Unorm) && t->block_w == 1) t->bytes8 = c.n;
     t->rgba8 = t->format == 8 && t->comp[0] == Unorm && t->comp[3] == Unorm;
 
     if (version == 0) {
