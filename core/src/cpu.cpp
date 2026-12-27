@@ -2,10 +2,16 @@
 #include "cpu.h"
 
 static void decode_first(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
-    const_cast<Cpu::Op*>(op)->fn = a64::decode(op->insn);
+    Cpu::Thunk fused = a64::decode_pair(op[0].insn, op[1].insn);
+    const_cast<Cpu::Op*>(op)->fn = fused ? fused : a64::decode(op->insn);
     [[clang::musttail]] return op->fn(c, op, left, pc);
 }
-static void leave_page(Cpu& c, const Cpu::Op*, s64 left, u64 pc) {
+static void leave_page(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
+    const Cpu::Tlb& t = c.tlb[pc >> 12 & 255];
+    if (left > 6 && t.page == pc >> 12) {
+        op = t.ops->ops;
+        [[clang::musttail]] return op->fn(c, op, left - 6, pc);
+    }
     c.st.pc = pc;
     c.left = left - 6;
 }
@@ -111,6 +117,13 @@ static bool bitmask_imm(u32 n, u32 immr, u32 imms, bool sf, u64& wmask, u64& tma
     return true;
 }
 
+/// Every logical immediate's masks, indexed by N:immr:imms.
+struct MaskTable {
+    struct Masks { u64 w, t; } m[8192];
+    MaskTable() { for (u32 k = 0; k < 8192; k++) { m[k] = {}; bitmask_imm(k >> 12, k >> 6 & 63, k & 63, true, m[k].w, m[k].t); } }
+};
+static const MaskTable masks;
+
 // ---- Data processing, immediate ----
 static void adr(Cpu& c, u32 i) {
     s64 imm = sx(bits(i, 5, 19) << 2 | bits(i, 29, 2), 21);
@@ -160,17 +173,7 @@ static void extr(Cpu& c, u32 i) {
 }
 
 // ---- Branches and system ----
-static void b(Cpu& c, u32 i) { c.npc = c.st.pc + sx(u64(i & 0x3ffffff) << 2, 28); }
-static void bl(Cpu& c, u32 i) { c.st.x[30] = c.st.pc + 4; b(c, i); }
 static inline u64 off19(u32 i) { return sx(u64(bits(i, 5, 19)) << 2, 21); }
-static void bcond(Cpu& c, u32 i) { if (cond(c.st, i & 15)) c.npc = c.st.pc + off19(i); }
-template <bool nz> static void cbz(Cpu& c, u32 i) {
-    u64 v = SF ? c.st.x[RD] : u32(c.st.x[RD]);
-    if ((v != 0) == nz) c.npc = c.st.pc + off19(i);
-}
-template <bool nz> static void tbz(Cpu& c, u32 i) {
-    if ((c.st.x[RD] >> (SF << 5 | bits(i, 19, 5)) & 1) == nz) c.npc = c.st.pc + sx(u64(bits(i, 5, 14)) << 2, 16);
-}
 static void br(Cpu& c, u32 i) {
     u64 t = c.st.x[RN];
     if (bits(i, 21, 2) == 1) c.st.x[30] = c.st.pc + 4;
@@ -264,16 +267,6 @@ static void ccmp(Cpu& c, u32 i) {
     if (!cond(c.st, bits(i, 12, 4))) { c.st.set_nzcv(i << 28); return; }
     bool sub = i >> 30 & 1;
     addsub(c, SF, sub, true, c.st.x[RN], (i >> 11 & 1) ? RM : c.st.x[RM], sub);
-}
-static void csel(Cpu& c, u32 i) {
-    u64 r;
-    if (cond(c.st, bits(i, 12, 4))) r = c.st.x[RN];
-    else {
-        r = c.st.x[RM];
-        if (i >> 30 & 1) r = ~r;
-        if (i >> 10 & 1) r++;
-    }
-    wr(c, RD, SF ? r : u32(r));
 }
 static u32 crc(u32 acc, u64 v, int bytes, u32 poly) {
     for (int k = 0; k < bytes; k++) {
@@ -371,19 +364,6 @@ static inline void vldst(Cpu& c, u32 scale, bool load, u32 rt, u64 a) {
 }
 static inline u32 vscale(u32 i) { return bits(i, 30, 2) | (i >> 21 & 4); }
 
-template <u32 kind> static void ldst_uimm(Cpu& c, u32 i) { ldst(c, kind, RD, rsp(c, RN) + (u64(bits(i, 10, 12)) << (kind >> 2))); }
-static void vldst_uimm(Cpu& c, u32 i) {
-    u32 s = vscale(i);
-    vldst(c, s, i >> 22 & 1, RD, rsp(c, RN) + (u64(bits(i, 10, 12)) << s));
-}
-template <bool vec> static void ldst_imm9(Cpu& c, u32 i) {   // unscaled, post-, unprivileged, pre-index
-    s64 off = sx(bits(i, 12, 9), 9);
-    u32 mode = bits(i, 10, 2);
-    u64 base = rsp(c, RN), a = mode == 1 ? base : base + off;
-    if constexpr (vec) vldst(c, vscale(i), i >> 22 & 1, RD, a);
-    else ldst(c, bits(i, 30, 2) << 2 | bits(i, 22, 2), RD, a);
-    if (mode & 1) wsp(c, RN, base + off);
-}
 template <bool vec> static void ldst_reg(Cpu& c, u32 i) {
     u32 s = vec ? vscale(i) : bits(i, 30, 2);
     u64 a = rsp(c, RN) + extend(c.st.x[RM], bits(i, 13, 3), i >> 12 & 1 ? s : 0);
@@ -509,6 +489,217 @@ static void vldst_single(Cpu& c, u32 i) {
     if (i >> 23 & 1) wsp(c, RN, a + (RM == 31 ? es * n : c.st.x[RM]));
 }
 
+// ---- Fast forms of the most common instructions ----
+// The decoder picks these when the encoding is valid and needs none of the special cases.
+template <bool sf, bool sub> static void fast_add_imm(Cpu& c, u32 i) {   // unshifted, no flags, no SP
+    u64 a = c.st.x[RN], imm = bits(i, 10, 12), v = sub ? a - imm : a + imm;
+    c.st.x[RD] = sf ? v : u32(v);
+}
+template <bool sf, bool sub, bool flags> static void fast_add_lsl(Cpu& c, u32 i) {
+    u64 m = c.st.x[RM] << bits(i, 10, 6);
+    if constexpr (flags) wr(c, RD, addsub(c, sf, sub, true, c.st.x[RN], m, sub));
+    else { u64 a = c.st.x[RN], v = sub ? a - m : a + m; wr(c, RD, sf ? v : u32(v)); }
+}
+template <u32 k> static void fast_logic_reg(Cpu& c, u32 i) {             // k = sf:opc:N, left shift
+    constexpr bool sf = k >> 3; constexpr u32 opc = k >> 1 & 3;
+    u64 a = c.st.x[RN], m = c.st.x[RM] << bits(i, 10, 6);
+    if (k & 1) m = ~m;
+    u64 r = opc == 1 ? a | m : opc == 2 ? a ^ m : a & m;
+    if (!sf) r = u32(r);
+    if (opc == 3) logic_flags(c, r, sf);
+    wr(c, RD, r);
+}
+template <u32 k> static void fast_logic_imm(Cpu& c, u32 i) {             // k = sf:opc, no SP
+    constexpr bool sf = k >> 2; constexpr u32 opc = k & 3;
+    u64 a = c.st.x[RN], m = masks.m[bits(i, 10, 13)].w, r = opc == 1 ? a | m : opc == 2 ? a ^ m : a & m;
+    if (!sf) r = u32(r);
+    if (opc == 3) logic_flags(c, r, sf);
+    wr(c, RD, r);
+}
+template <u32 k> static void fast_bitfield(Cpu& c, u32 i) {              // k = signed:extract
+    constexpr bool sign = k >> 1, extract = k & 1;
+    const bool sf = SF;
+    u32 immr = bits(i, 16, 6), imms = bits(i, 10, 6), up = 63 - imms, down = extract ? up + immr : up - ((sf ? 64 : 32) - immr);
+    u64 v = c.st.x[RN] << up;
+    v = sign ? u64(s64(v) >> down) : v >> down;
+    c.st.x[RD] = sf ? v : u32(v);
+}
+static void fast_bfm(Cpu& c, u32 i) {
+    const auto& m = masks.m[bits(i, 10, 13)];
+    const bool sf = SF;
+    u32 immr = bits(i, 16, 6);
+    u64 src = c.st.x[RN], w = m.w & m.t;
+    if (!sf) src = u32(src) | src << 32;
+    u64 rot = immr ? src >> immr | src << (64 - immr) : src, r = (c.st.x[RD] & ~w) | (rot & w);
+    wr(c, RD, sf ? r : u32(r));
+}
+template <u32 cc> static inline bool cond_is(const CpuState& s) {
+    bool r;
+    switch (cc >> 1) {
+    case 0: r = s.z; break;
+    case 1: r = s.c; break;
+    case 2: r = s.n; break;
+    case 3: r = s.fv; break;
+    case 4: r = s.c & !s.z; break;
+    case 5: r = s.n == s.fv; break;
+    case 6: r = (s.n == s.fv) & !s.z; break;
+    default: return true;
+    }
+    return r ^ (cc & 1);
+}
+template <u32 k> static void fast_csel(Cpu& c, u32 i) {                  // k = op:o2:cond
+    u64 r = c.st.x[RM];
+    if (k >> 5) r = ~r;
+    if (k >> 4 & 1) r++;
+    if (cond_is<k & 15>(c.st)) r = c.st.x[RN];
+    wr(c, RD, SF ? r : u32(r));
+}
+template <bool sub> static void fast_madd(Cpu& c, u32 i) {
+    u64 p = c.st.x[RN] * c.st.x[RM], a = c.st.x[RA], r = sub ? a - p : a + p;
+    wr(c, RD, SF ? r : u32(r));
+}
+template <u32 k> static void fast_shift(Cpu& c, u32 i) {                 // k = sf:type
+    constexpr bool sf = k >> 2;
+    wr(c, RD, shift(c.st.x[RN], k & 3, c.st.x[RM] & (sf ? 63 : 31), sf));
+}
+
+template <u32 kind, bool sp> static void fast_ldst(Cpu& c, u32 i) {
+    u64 base = sp ? c.st.sp : c.st.x[RN];
+    ldst(c, kind, RD, base + (u64(bits(i, 10, 12)) << (kind >> 2)));
+}
+template <u32 kind, u32 mode> static void fast_ldst_imm9(Cpu& c, u32 i) {
+    u64 off = u64(sx(bits(i, 12, 9), 9)), base = rsp(c, RN);
+    ldst(c, kind, RD, mode == 1 ? base : base + off);
+    if (mode & 1) wsp(c, RN, base + off);
+}
+template <u32 ext> static inline u64 index(Cpu& c, u32 i, u32 scale) {   // 0 LSL, 1 UXTW, 2 SXTW
+    u64 m = c.st.x[RM];
+    if (ext == 1) m = u32(m);
+    if (ext == 2) m = u64(s64(s32(m)));
+    return m << (i >> 12 & 1 ? scale : 0);
+}
+template <u32 kind, u32 ext> static void fast_ldst_reg(Cpu& c, u32 i) { ldst(c, kind, RD, rsp(c, RN) + index<ext>(c, i, kind >> 2)); }
+template <u32 k> static void fast_vldst(Cpu& c, u32 i) {                 // k = scale:load
+    vldst(c, k >> 1, k & 1, RD, rsp(c, RN) + (u64(bits(i, 10, 12)) << (k >> 1)));
+}
+template <u32 k, u32 mode> static void fast_vldst_imm9(Cpu& c, u32 i) {
+    u64 off = u64(sx(bits(i, 12, 9), 9)), base = rsp(c, RN);
+    vldst(c, k >> 1, k & 1, RD, mode == 1 ? base : base + off);
+    if (mode & 1) wsp(c, RN, base + off);
+}
+template <u32 k, u32 ext> static void fast_vldst_reg(Cpu& c, u32 i) { vldst(c, k >> 1, k & 1, RD, rsp(c, RN) + index<ext>(c, i, k >> 1)); }
+/// Pairs of X registers (k < 2) or Q and D registers; k = kind:load.
+template <u32 k, u32 mode> static void fast_ldp(Cpu& c, u32 i) {
+    using T = std::conditional_t<k / 2 == 1, V128, u64>;
+    u64 off = u64(sx(bits(i, 15, 7), 7)) * sizeof(T), base = rsp(c, RN), a = mode == 1 ? base : base + off;
+    u32 t = RD, t2 = RA;
+    if constexpr (k & 1) {
+        T p[2];
+        u64 page = a >> Memory::kPageBits;
+        if (const u8* h = (a & Memory::kPageMask) <= Memory::kPageSize - sizeof p && page < Memory::kNumPages ? c.mem.readable(page) : nullptr) [[likely]]
+            std::memcpy(p, h + (a & Memory::kPageMask), sizeof p);
+        else { p[0] = c.mem.read<T>(a); p[1] = c.mem.read<T>(a + sizeof(T)); }
+        if constexpr (k / 2 == 0) { wr(c, t, p[0]); wr(c, t2, p[1]); }
+        else if constexpr (k / 2 == 1) { c.st.v[t] = p[0]; c.st.v[t2] = p[1]; }
+        else { c.st.v[t].d[0] = p[0]; c.st.v[t].d[1] = 0; c.st.v[t2].d[0] = p[1]; c.st.v[t2].d[1] = 0; }
+    } else if constexpr (k / 2 == 0) { c.mem.write<u64>(a, c.st.x[t]); c.mem.write<u64>(a + 8, c.st.x[t2]); }
+    else if constexpr (k / 2 == 1) { c.mem.write(a, c.st.v[t]); c.mem.write(a + 16, c.st.v[t2]); }
+    else { c.mem.write<u64>(a, c.st.v[t].d[0]); c.mem.write<u64>(a + 8, c.st.v[t2].d[0]); }
+    if (mode & 1) wsp(c, RN, base + off);
+}
+
+// Branches to a fixed distance. Within the page the target's handler is found from the current one's.
+static void far_jump(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
+    const Cpu::Tlb& t = c.tlb[pc >> 12 & 255];
+    if (left > 0 && t.page == pc >> 12) [[likely]] {
+        op = &t.ops->ops[(pc & 0xfff) >> 2];
+        [[clang::musttail]] return op->fn(c, op, left, pc);
+    }
+    c.st.pc = pc;
+    c.left = left;
+}
+#define JUMP(op, left, pc, words) do {                                                          \
+        const s64 words_ = (words);                                                             \
+        const u64 slot_ = ((pc) >> 2 & 1023) + u64(words_);                                     \
+        (left) -= 6; (pc) += u64(words_) * 4;                                                   \
+        if (slot_ < 1024 && (left) > 0) [[likely]] {                                            \
+            (op) += words_;                                                                     \
+            [[clang::musttail]] return (op)->fn(c, (op), (left), (pc));                         \
+        }                                                                                       \
+        [[clang::musttail]] return far_jump(c, (op), (left), (pc));                             \
+    } while (0)
+#define NEXT(op, left, pc) [[clang::musttail]] return (op)[1].fn(c, (op) + 1, (left), (pc) + 4)
+template <bool link> static void fast_b(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
+    if (link) c.st.x[30] = pc + 4;
+    JUMP(op, left, pc, s64(s32(op->insn << 6) >> 6));
+}
+static inline s64 words19(u32 i) { return s32(i << 8) >> 13; }
+template <u32 cc> static void fast_bcond(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
+    if (cond_is<cc>(c.st)) JUMP(op, left, pc, words19(op->insn));
+    NEXT(op, left, pc);
+}
+template <u32 k> static void fast_cbz(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {   // k = sf:nz
+    u32 i = op->insn;
+    if (((k & 2 ? c.st.x[RD] : u32(c.st.x[RD])) != 0) == (k & 1)) JUMP(op, left, pc, words19(i));
+    NEXT(op, left, pc);
+}
+template <bool nz> static void fast_tbz(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
+    u32 i = op->insn;
+    if ((c.st.x[RD] >> (SF << 5 | bits(i, 19, 5)) & 1) == nz) JUMP(op, left, pc, s64(s32(i << 13) >> 18));
+    NEXT(op, left, pc);
+}
+
+// Compare and branch in one step. The flags are still written, since later code may look at them.
+template <u32 cc, class T> static inline bool cmp_true(T a, T b) {
+    using S = std::make_signed_t<T>;
+    bool r;
+    switch (cc >> 1) {
+    case 0: r = a == b; break;
+    case 1: r = a >= b; break;
+    case 2: r = S(a - b) < 0; break;
+    case 3: r = S((a ^ b) & (a ^ (a - b))) < 0; break;
+    case 4: r = a > b; break;
+    case 5: r = S(a) >= S(b); break;
+    case 6: r = S(a) > S(b); break;
+    default: return true;
+    }
+    return r ^ (cc & 1);
+}
+template <u32 k> static void cmp_branch(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {   // k = register:sf:cond
+    using T = std::conditional_t<(k >> 4 & 1) != 0, u64, u32>;
+    u32 i = op->insn;
+    T a = T(c.st.x[RN]), b = k >> 5 ? T(c.st.x[RM]) : T(bits(i, 10, 12)), d = T(a - b);
+    using D = std::make_signed_t<T>;
+    c.st.n = D(d) < 0; c.st.z = d == 0; c.st.c = a >= b; c.st.fv = D((a ^ b) & (a ^ d)) < 0;
+    op++; pc += 4;
+    if (cmp_true<k & 15>(a, b)) JUMP(op, left, pc, words19(op->insn));
+    NEXT(op, left, pc);
+}
+
+template <u32... K> static Cpu::Thunk pick_logic_reg(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fast_logic_reg<K>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_logic_imm(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fast_logic_imm<K>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_csel(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fast_csel<K>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_shift(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fast_shift<K>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_bcond(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {&fast_bcond<K>...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_cmp_branch(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {&cmp_branch<K>...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_ldst(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_ldst<(K >> 1), (K & 1) != 0>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_ldst_imm9(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_ldst_imm9<(K >> 2), (K & 3)>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_ldst_reg(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_ldst_reg<(K % 16), (K / 16)>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_vldst(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_vldst<K>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_vldst_imm9(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_vldst_imm9<(K / 4), (K % 4)>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_vldst_reg(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_vldst_reg<(K % 10), (K / 10)>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_ldp(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {OP(fast_ldp<(K / 4), (K % 4)>)...}; return t[k]; }
+template <u32 n> using Upto = std::make_integer_sequence<u32, n>;
+
+/// A handler for two instructions at once, or null.
+Cpu::Thunk decode_pair(u32 i, u32 next) {
+    if ((next & 0xff000010) != 0x54000000) return nullptr;
+    u32 k = u32(SF) << 4 | (next & 15);
+    if ((i & 0x7fc0001f) == 0x7100001f && RN != 31) return pick_cmp_branch(k, Upto<64>());          // CMP Rn, #imm
+    if ((i & 0x7fe0fc1f) == 0x6b00001f) return pick_cmp_branch(32 | k, Upto<64>());                 // CMP Rn, Rm
+    return nullptr;
+}
+
 // ---- Decoder ----
 static Cpu::Thunk dec_imm(u32 i) {
     switch (bits(i, 23, 3)) {
@@ -517,23 +708,36 @@ static Cpu::Thunk dec_imm(u32 i) {
         static const Cpu::Thunk t[] = {
             OP(addsub_imm<0,0,0>), OP(addsub_imm<0,0,1>), OP(addsub_imm<0,1,0>), OP(addsub_imm<0,1,1>),
             OP(addsub_imm<1,0,0>), OP(addsub_imm<1,0,1>), OP(addsub_imm<1,1,0>), OP(addsub_imm<1,1,1>)};
+        if (!(i >> 29 & 1) && !(i >> 22 & 1) && RD != 31 && RN != 31)
+            return SF ? (i >> 30 & 1 ? PURE(fast_add_imm<1, 1>) : PURE(fast_add_imm<1, 0>)) : (i >> 30 & 1 ? PURE(fast_add_imm<0, 1>) : PURE(fast_add_imm<0, 0>));
         return t[i >> 29];
     }
-    case 4: return OP(logic_imm);
+    case 4: {
+        u64 w, t;
+        if (!bitmask_imm(i >> 22 & 1, bits(i, 16, 6), bits(i, 10, 6), SF, w, t) || w == (SF ? ~0ull : 0xffffffffull) || (RD == 31 && bits(i, 29, 2) != 3)) return OP(logic_imm);
+        return pick_logic_imm(i >> 29, Upto<8>());
+    }
     case 5:
         if (!SF && (i >> 22 & 1)) break;
-        switch (bits(i, 29, 2)) { case 0: return OP(movn); case 2: return OP(movz); case 3: return OP(movk); }
+        switch (bits(i, 29, 2)) { case 0: return PURE(movn); case 2: return PURE(movz); case 3: return PURE(movk); }
         break;
-    case 6: if (bits(i, 29, 2) != 3) return OP(bitfield); break;
+    case 6: {
+        u32 immr = bits(i, 16, 6), imms = bits(i, 10, 6), opc = bits(i, 29, 2);
+        if (opc == 3) break;
+        if ((i >> 22 & 1) != SF || (!SF && ((immr | imms) & 32))) return OP(bitfield);     // reserved
+        if (opc == 1) return PURE(fast_bfm);
+        if (RD == 31) return OP(bitfield);
+        return opc ? (imms >= immr ? PURE(fast_bitfield<1>) : PURE(fast_bitfield<0>)) : (imms >= immr ? PURE(fast_bitfield<3>) : PURE(fast_bitfield<2>));
+    }
     case 7: if (bits(i, 29, 2) == 0 && !(i >> 21 & 1) && (i >> 22 & 1) == SF) return OP(extr); break;
     }
     return OP(undefined);
 }
 static Cpu::Thunk dec_branch(u32 i) {
-    if ((i & 0x7c000000) == 0x14000000) return SF ? CTL(bl) : CTL(b);
-    if ((i & 0x7e000000) == 0x34000000) return i >> 24 & 1 ? CTL(cbz<true>) : CTL(cbz<false>);
-    if ((i & 0x7e000000) == 0x36000000) return i >> 24 & 1 ? CTL(tbz<true>) : CTL(tbz<false>);
-    if ((i & 0xff000010) == 0x54000000) return CTL(bcond);
+    if ((i & 0x7c000000) == 0x14000000) return SF ? &fast_b<true> : &fast_b<false>;
+    if ((i & 0x7e000000) == 0x34000000) return SF ? (i >> 24 & 1 ? &fast_cbz<3> : &fast_cbz<2>) : (i >> 24 & 1 ? &fast_cbz<1> : &fast_cbz<0>);
+    if ((i & 0x7e000000) == 0x36000000) return i >> 24 & 1 ? &fast_tbz<true> : &fast_tbz<false>;
+    if ((i & 0xff000010) == 0x54000000) return pick_bcond(i & 15, Upto<16>());
     if ((i & 0xffe0001f) == 0xd4000001) return STOP(svc_op);
     if ((i & 0xff9ffc1f) == 0xd61f0000 && bits(i, 21, 2) != 3) return CTL(br);
     if ((i & 0xfffff01f) == 0xd503201f) {   // hints; WFE/WFI/YIELD give up the time slice
@@ -546,10 +750,6 @@ static Cpu::Thunk dec_branch(u32 i) {
     if ((i & 0xfff00000) == 0xd5100000) return OP(msr);
     if ((i & 0xfff80000) == 0xd5080000) return STOP(sys_op);
     return OP(undefined);
-}
-template <u32... K> static Cpu::Thunk uimm_table(u32 k, std::integer_sequence<u32, K...>) {
-    static const Cpu::Thunk t[] = {OP(ldst_uimm<K>)...};
-    return t[k];
 }
 static Cpu::Thunk dec_ldst(u32 i) {
     bool vec = i >> 26 & 1;
@@ -576,18 +776,22 @@ static Cpu::Thunk dec_ldst(u32 i) {
         return OP(ldr_lit);
     case 5:
         if (size == 3 || (!vec && size == 1 && (!(i >> 22 & 1) || bits(i, 23, 2) == 0))) break;
+        if ((vec ? size : size == 2)) return pick_ldp(((vec ? 3 - size : 0) * 2 + (i >> 22 & 1)) * 4 + bits(i, 23, 2), Upto<24>());
         return OP(ldp);
     case 7: {
         if (vec ? (opc >> 1 && size) : (size == 3 && opc == 3) || (size == 2 && opc == 3)) break;
         bool prfm = !vec && size == 3 && opc == 2;
-        if (i >> 24 & 1) return vec ? OP(vldst_uimm) : uimm_table(size << 2 | opc, std::make_integer_sequence<u32, 16>());
+        const u32 kind = size << 2 | opc, vkind = vscale(i) << 1 | (i >> 22 & 1);
+        if (i >> 24 & 1) return vec ? pick_vldst(vkind, Upto<10>()) : pick_ldst(kind << 1 | (RN == 31), Upto<32>());
         if (i >> 21 & 1) {
             if (bits(i, 10, 2) != 2 || !(i >> 14 & 1)) break;
+            u32 opt = bits(i, 13, 3);
+            if (opt != 7) { u32 ext = opt == 3 ? 0 : opt == 2 ? 1 : 2; return vec ? pick_vldst_reg(ext * 10 + vkind, Upto<30>()) : pick_ldst_reg(ext * 16 + kind, Upto<48>()); }
             return vec ? OP(ldst_reg<true>) : OP(ldst_reg<false>);
         }
         u32 mode = bits(i, 10, 2);
         if ((prfm && mode) || (vec && mode == 2)) break;
-        return vec ? OP(ldst_imm9<true>) : OP(ldst_imm9<false>);
+        return vec ? pick_vldst_imm9(vkind * 4 + mode, Upto<40>()) : pick_ldst_imm9(kind << 2 | mode, Upto<64>());
     }
     }
     return OP(undefined);
@@ -595,13 +799,16 @@ static Cpu::Thunk dec_ldst(u32 i) {
 static Cpu::Thunk dec_reg(u32 i) {
     if (!(i >> 28 & 1)) {
         if (!SF && (i >> 15 & 1) && !((i >> 24 & 1) && (i >> 21 & 1))) return OP(undefined);
-        if (!(i >> 24 & 1)) return (i & 0xffe0ffe0) == 0xaa0003e0 ? OP(mov_reg64) : OP(logic_reg);
+        if (!(i >> 24 & 1)) return (i & 0xffe0ffe0) == 0xaa0003e0 ? PURE(mov_reg64) : bits(i, 22, 2) ? PURE(logic_reg) : pick_logic_reg((i >> 28 & 14) | (i >> 21 & 1), Upto<16>());
         if (!(i >> 21 & 1)) {
             if (bits(i, 22, 2) == 3) return OP(undefined);
             static const Cpu::Thunk t[] = {
                 OP(addsub_reg<0,0,0>), OP(addsub_reg<0,0,1>), OP(addsub_reg<0,1,0>), OP(addsub_reg<0,1,1>),
                 OP(addsub_reg<1,0,0>), OP(addsub_reg<1,0,1>), OP(addsub_reg<1,1,0>), OP(addsub_reg<1,1,1>)};
-            return t[i >> 29];
+            static const Cpu::Thunk lsl[] = {
+                PURE(fast_add_lsl<0,0,0>), PURE(fast_add_lsl<0,0,1>), PURE(fast_add_lsl<0,1,0>), PURE(fast_add_lsl<0,1,1>),
+                PURE(fast_add_lsl<1,0,0>), PURE(fast_add_lsl<1,0,1>), PURE(fast_add_lsl<1,1,0>), PURE(fast_add_lsl<1,1,1>)};
+            return bits(i, 22, 2) ? t[i >> 29] : lsl[i >> 29];
         }
         return bits(i, 22, 2) || bits(i, 10, 3) > 4 ? OP(undefined) : OP(addsub_ext);
     }
@@ -609,17 +816,18 @@ static Cpu::Thunk dec_reg(u32 i) {
         u32 op = bits(i, 21, 3), o0 = i >> 15 & 1;
         if (bits(i, 29, 2) || (op && !SF)) return OP(undefined);
         if (op == 3 || op == 4 || op == 7 || ((op == 2 || op == 6) && o0)) return OP(undefined);
-        return OP(dp3);
+        return op ? PURE(dp3) : o0 ? PURE(fast_madd<true>) : PURE(fast_madd<false>);
     }
     switch (bits(i, 21, 3)) {
     case 0: return bits(i, 10, 6) ? OP(undefined) : OP(adc);
     case 2: return (i >> 29 & 1) && !(i & 0x410) ? OP(ccmp) : OP(undefined);
-    case 4: return (i >> 29 & 1) || (i >> 11 & 1) ? OP(undefined) : OP(csel);
+    case 4: return (i >> 29 & 1) || (i >> 11 & 1) ? OP(undefined) : pick_csel((i >> 30 & 1) << 5 | (i >> 10 & 1) << 4 | bits(i, 12, 4), Upto<64>());
     case 6: {
         if (i >> 29 & 1) return OP(undefined);
         u32 op = bits(i, 10, 6);
         if (i >> 30 & 1) return RM || op > 5 || (op == 3 && !SF) ? OP(undefined) : OP(dp1);
-        if (op == 2 || op == 3 || (op >= 8 && op < 12)) return OP(dp2);
+        if (op >= 8 && op < 12) return pick_shift(u32(SF) << 2 | (op & 3), Upto<8>());
+        if (op == 2 || op == 3) return OP(dp2);
         if (op >= 16 && op < 24) return ((op & 3) == 3) == SF ? OP(dp2) : OP(undefined);
         return OP(undefined);
     }

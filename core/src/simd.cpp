@@ -42,7 +42,7 @@ template <class T> static inline bool snan(T v) { return std::isnan(v) && !(raw(
 template <class T> static inline T quiet(T v) { return fp<T>(raw(v) | kQuiet<T>); }
 template <class T> static inline T fneg(T v) { return fp<T>(raw(v) ^ kSign<T>); }
 template <class T> static inline T fabs_(T v) { return fp<T>(raw(v) & ~kSign<T>); }
-template <class T> static T nan2(T a, T b) {
+template <class T> [[gnu::noinline]] static T nan2(T a, T b) {
     if (snan(a)) return quiet(a);
     if (snan(b)) return quiet(b);
     return std::isnan(a) ? a : b;
@@ -305,7 +305,7 @@ static u64 sat(Cpu& c, s128 v, u32 sz, bool uns) {
 }
 static s128 wide(u64 e, bool uns) { return uns ? s128(e) : s128(s64(e)); }
 /// Shift by signed amount (left if positive), optionally rounding and saturating.
-static u64 shl_var(Cpu& c, u64 e, int sh, u32 sz, bool uns, bool rnd, bool satu) {
+[[gnu::always_inline]] static inline u64 shl_var(Cpu& c, u64 e, int sh, u32 sz, bool uns, bool rnd, bool satu) {
     int n = 8 << sz;
     s128 v = wide(e, uns);
     if (sh >= 0) {
@@ -326,7 +326,7 @@ static u64 sqdmulh(Cpu& c, u64 a, u64 b, u32 sz, bool rnd) {
 }
 
 /// One lane of the integer "three same" group. a and b are extended per U.
-static u64 int3(Cpu& c, u32 op, bool uns, u32 sz, u64 a, u64 b, u64 d) {
+[[gnu::always_inline]] static inline u64 int3(Cpu& c, u32 op, bool uns, u32 sz, u64 a, u64 b, u64 d) {
     switch (op) {
     case 0x00: return u64((wide(a, uns) + wide(b, uns)) >> 1);
     case 0x01: return sat(c, wide(a, uns) + wide(b, uns), sz, uns);
@@ -391,7 +391,7 @@ static void scalar_three_same(Cpu& c, u32 i) {
     put(r, sz, 0, int3(c, op, U, sz, getx(c.st.v[RN], sz, 0, uns), getx(c.st.v[RM], sz, 0, uns), 0));
     c.st.v[RD] = r;
 }
-template <class T> static T fp3(u32 key, T a, T b, T d) {   // key = U:size<1>:opcode<2:0>
+template <class T> [[gnu::always_inline]] static inline T fp3(u32 key, T a, T b, T d) {   // key = U:size<1>:opcode<2:0>
     auto t = [](bool v) { return fp<T>(v ? ~B<T>(0) : 0); };
     switch (key) {
     case 0x00: case 0x10: return fmaxnm(a, b);
@@ -959,12 +959,63 @@ static bool shift_valid(u32 i, bool scalar) {
     return false;
 }
 
+// ---- Copies of the handlers above for one opcode each ----
+// With every field but the registers fixed, the compiler removes the decoding and vectorises the lanes.
+constexpr u32 kRegs = 0x001f03ff;
+template <Cpu::Handler F, u32 fixed, u32 free = kRegs> static void fix(Cpu& c, u32 i) { [[clang::always_inline]] F(c, (i & free) | fixed); }
+constexpr u32 enc_three_same(u32 k) { return 0x0e200400 | (k & 31) << 11 | (k >> 5 & 3) << 22 | (k >> 7 & 1) << 29 | (k >> 8) << 30; }
+template <u32... K> static Cpu::Thunk pick_three_same(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<three_same, enc_three_same(K)>)...}; return t[k]; }
+constexpr u32 enc_fp_three_same(u32 k) { return 0x0e20c400 | (k & 7) << 11 | (k >> 3 & 1) << 23 | (k >> 4 & 1) << 29 | (k >> 5 & 1) << 30; }
+template <u32... K> static Cpu::Thunk pick_fp_three_same(u32 k, std::integer_sequence<u32, K...>) {
+    static const Cpu::Thunk t[] = {PURE(fix<fp_three_same<float, false>, enc_fp_three_same(K)>)..., PURE(fix<fp_three_same<double, false>, enc_fp_three_same(K) | 1 << 22>)...};
+    return t[k];
+}
+constexpr u32 enc_two_misc(u32 k) { return 0x0e200800 | (k & 31) << 12 | (k >> 5 & 3) << 22 | (k >> 7 & 1) << 29 | (k >> 8) << 30; }
+template <u32... K> static Cpu::Thunk pick_two_misc(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<two_misc<false>, enc_two_misc(K)>)...}; return t[k]; }
+/// k = Q:U:size:opcode<4:1>; the shift distance below the size's leading bit stays variable.
+constexpr u32 enc_shift(u32 k) { return 0x0f000400 | (k & 15) << 12 | (8u << (k >> 4 & 3)) << 16 | (k >> 6 & 1) << 29 | (k >> 7) << 30; }
+template <u32... K> static Cpu::Thunk pick_shift_imm(u32 k, std::integer_sequence<u32, K...>) {
+    static const Cpu::Thunk t[] = {PURE(fix<shift_imm<false>, enc_shift(K), 0x3ff | ((8u << (K >> 4 & 3)) - 1) << 16>)...};
+    return t[k];
+}
+/// k = Q:double:op, op = FMLA, FMLS, FMUL
+constexpr u32 enc_by_element(u32 k) { return 0x0f801000 | (k & 3) << 14 | (k >> 2 & 1) << 22 | (k >> 3) << 30; }
+template <u32... K> static Cpu::Thunk pick_by_element(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<by_element<false>, enc_by_element(K), kRegs | 1 << 21 | 1 << 11>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_fp_dp2(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<fp_dp2<float>, K << 12>)..., PURE(fix<fp_dp2<double>, K << 12>)...}; return t[k]; }
+template <u32... K> static Cpu::Thunk pick_fp_dp1(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<fp_dp1<float>, K << 15>)..., PURE(fix<fp_dp1<double>, K << 15>)...}; return t[k]; }
+/// k = sf:op<2:0> with rmode 0, or 16 + sf:unsigned for rounding towards zero
+constexpr u32 enc_fp_int(u32 k) { return k < 16 ? (k >> 3) << 31 | (k & 7) << 16 : (k >> 1 & 1) << 31 | 3 << 19 | (k & 1) << 16; }
+template <u32... K> static Cpu::Thunk pick_fp_int(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<fp_int<float>, enc_fp_int(K)>)..., PURE(fix<fp_int<double>, enc_fp_int(K)>)...}; return t[k]; }
+template <class T, bool zero> static void fast_fcmp(Cpu& c, u32 i) {
+    T a = fr<T>(c, RN), b = zero ? T(0) : fr<T>(c, RM);
+    c.st.n = a < b; c.st.z = a == b; c.st.c = !(a < b); c.st.fv = std::isunordered(a, b);
+}
+template <bool load_high> static void fast_fmov(Cpu& c, u32 i) {   // whole X registers
+    if (load_high) { c.st.x[RD] = c.st.v[RN].d[0]; c.st.x[31] = 0; } else c.st.v[RD] = V128{{c.st.x[RN], 0}};
+}
+/// k = Q:size: DUP from an integer register, then DUP from an element, UMOV and INS
+template <u32 k> static void fast_dup(Cpu& c, u32 i) {
+    constexpr u32 sz = k & 3; V128 r{}; u64 e = c.st.x[RN];
+    for (u32 n = 0; n < (k >> 2 ? 16u : 8u) >> sz; n++) put(r, sz, n, e);
+    c.st.v[RD] = r;
+}
+template <u32... K> static Cpu::Thunk pick_dup(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fast_dup<K>)...}; return t[k]; }
+/// k = kind * 8 + Q:size, kind = DUP (element), INS (general), UMOV
+constexpr u32 enc_copy(u32 k) { return 0x0e000400 | (k >> 3 == 0 ? 0 : k >> 3 == 1 ? 3 : 7) << 11 | (1u << (k & 3)) << 16 | (k >> 2 & 1) << 30; }
+template <u32... K> static Cpu::Thunk pick_copy(u32 k, std::integer_sequence<u32, K...>) {
+    static const Cpu::Thunk t[] = {PURE(fix<copy, enc_copy(K), 0x3ff | (0x1f & ~((2u << (K & 3)) - 1)) << 16>)...};
+    return t[k];
+}
+constexpr u32 enc_permute(u32 k) { return 0x0e000800 | (k & 7) << 12 | (k >> 3 & 3) << 22 | (k >> 5) << 30; }
+template <u32... K> static Cpu::Thunk pick_permute(u32 k, std::integer_sequence<u32, K...>) { static const Cpu::Thunk t[] = {PURE(fix<permute, enc_permute(K)>)...}; return t[k]; }
+template <u32 n> using Upto = std::make_integer_sequence<u32, n>;
+
 static Cpu::Thunk dec_fp(u32 i) {   // scalar floating point, bits 28:24 = 1111x
     u32 type = bits(i, 22, 2);
     bool sf = i >> 31, dbl = type == 1;
 #define PICK(f) (dbl ? OP(f<double>) : OP(f<float>))
     if (i >> 29 & 3) return OP(undefined);   // op0 and S must be zero
-    if (i >> 24 & 1) return sf || type > 1 ? OP(undefined) : PICK(fp_dp3);
+    if (i >> 24 & 1) return sf || type > 1 ? OP(undefined) : (dbl ? PURE(fp_dp3<double>) : PURE(fp_dp3<float>));
     if (!(i >> 21 & 1)) {
         u32 rmode = bits(i, 19, 2), op = bits(i, 16, 3);
         if (type > 1 || (!sf && !(i >> 15 & 1))) return OP(undefined);
@@ -974,26 +1025,28 @@ static Cpu::Thunk dec_fp(u32 i) {   // scalar floating point, bits 28:24 = 1111x
     if (bits(i, 10, 6) == 0) {
         u32 rmode = bits(i, 19, 2), op = bits(i, 16, 3);
         if (op >= 6) {
-            if (rmode == 0 && ((!sf && type == 0) || (sf && type == 1))) return OP(fmov_gen);
+            if (rmode == 0 && ((!sf && type == 0) || (sf && type == 1))) return !sf ? PURE(fmov_gen) : op & 1 ? PURE(fast_fmov<false>) : PURE(fast_fmov<true>);
             if (rmode == 1 && sf && type == 2) return OP(fmov_gen);
             return OP(undefined);
         }
         if (type > 1 || (op >= 2 && rmode)) return OP(undefined);
+        if (rmode == 0) return pick_fp_int(dbl * 20 + (u32(sf) << 3 | op), Upto<20>());
+        if (rmode == 3) return pick_fp_int(dbl * 20 + (16 | u32(sf) << 1 | op), Upto<20>());
         return PICK(fp_int);
     }
     if (sf) return OP(undefined);
     switch (bits(i, 10, 2)) {
     case 1: return type > 1 ? OP(undefined) : PICK(fccmp);
-    case 2: return type > 1 || bits(i, 12, 4) > 8 ? OP(undefined) : PICK(fp_dp2);
-    case 3: return type > 1 ? OP(undefined) : PICK(fcsel);
+    case 2: return type > 1 || bits(i, 12, 4) > 8 ? OP(undefined) : pick_fp_dp2(dbl * 9 + bits(i, 12, 4), Upto<9>());
+    case 3: return type > 1 ? OP(undefined) : dbl ? PURE(fcsel<double>) : PURE(fcsel<float>);
     }
-    if (i >> 12 & 1) return type > 1 || RN ? OP(undefined) : OP(fmov_imm);
-    if (i >> 13 & 1) return type > 1 || bits(i, 14, 2) || (i & 7) ? OP(undefined) : PICK(fcmp);
+    if (i >> 12 & 1) return type > 1 || RN ? OP(undefined) : PURE(fmov_imm);
+    if (i >> 13 & 1) return type > 1 || bits(i, 14, 2) || (i & 7) ? OP(undefined) : i >> 3 & 1 ? (dbl ? PURE(fast_fcmp<double, true>) : PURE(fast_fcmp<float, true>)) : (dbl ? PURE(fast_fcmp<double, false>) : PURE(fast_fcmp<float, false>));
     if (i >> 14 & 1) {
         u32 op = bits(i, 15, 6);
         if (type == 3) return op == 4 || op == 5 ? OP(fcvt_from_half) : OP(undefined);
         if (type > 1 || op > 15 || op == 6 || op == 13 || (op == 4 && !dbl) || (op == 5 && dbl)) return OP(undefined);
-        return PICK(fp_dp1);
+        return pick_fp_dp1(dbl * 16 + op, Upto<16>());
     }
     return OP(undefined);
 }
@@ -1033,11 +1086,19 @@ Cpu::Thunk decode_simd(u32 i) {
     }
     if ((i >> 31) || (i >> 28 & 1)) return OP(undefined);
     if (i >> 24 & 1) {
-        if (!(i >> 10 & 1)) return elem_valid(i, false) ? OP(by_element<false>) : OP(undefined);
+        if (!(i >> 10 & 1)) {
+            if (!elem_valid(i, false)) return OP(undefined);
+            u32 op = bits(i, 12, 4);
+            bool plain = i >> 23 & 1 && !U && (op == 1 || op == 5 || op == 9);
+            return plain ? pick_by_element(Q << 3 | (i >> 22 & 1) << 2 | op >> 2, Upto<16>()) : OP(by_element<false>);
+        }
         if (i >> 23 & 1) return OP(undefined);
-        if (bits(i, 19, 4)) return shift_valid(i, false) ? OP(shift_imm<false>) : OP(undefined);
+        if (bits(i, 19, 4)) {
+            if (!shift_valid(i, false)) return OP(undefined);
+            return i >> 11 & 1 ? OP(shift_imm<false>) : pick_shift_imm(Q << 7 | U << 6 | u32(31 - __builtin_clz(bits(i, 19, 4))) << 4 | bits(i, 12, 4), Upto<256>());
+        }
         if (i >> 11 & 1) return OP(undefined);
-        return bits(i, 12, 4) == 15 && U && !Q ? OP(undefined) : OP(mod_imm);
+        return bits(i, 12, 4) == 15 && U && !Q ? OP(undefined) : PURE(mod_imm);
     }
     u32 sz = bits(i, 22, 2);
     if (i >> 21 & 1) {
@@ -1045,9 +1106,9 @@ Cpu::Thunk decode_simd(u32 i) {
             u32 op = bits(i, 11, 5);
             if (op >= 0x18) {
                 if ((sz & 1) && !Q) return OP(undefined);
-                return fp3_valid(fp3_key(i), false) ? (sz & 1 ? OP(fp_three_same<double, false>) : OP(fp_three_same<float, false>)) : OP(undefined);
+                return fp3_valid(fp3_key(i), false) ? pick_fp_three_same((sz & 1) << 6 | (Q) << 5 | (U) << 4 | (sz >> 1) << 3 | (op & 7), Upto<64>()) : OP(undefined);
             }
-            return int3_valid(op, U, sz, Q, false) ? OP(three_same) : OP(undefined);
+            return int3_valid(op, U, sz, Q, false) ? pick_three_same(Q << 8 | U << 7 | sz << 5 | op, Upto<512>()) : OP(undefined);
         }
         if (!(i >> 11 & 1)) {
             u32 op = bits(i, 12, 4);
@@ -1056,7 +1117,7 @@ Cpu::Thunk decode_simd(u32 i) {
             return OP(three_diff);
         }
         u32 g = bits(i, 17, 4), op = bits(i, 12, 5);
-        if (g == 0) return misc_valid(op, U, sz, Q, false) ? OP(two_misc<false>) : OP(undefined);
+        if (g == 0) return misc_valid(op, U, sz, Q, false) ? pick_two_misc(Q << 8 | U << 7 | sz << 5 | op, Upto<512>()) : OP(undefined);
         if (g == 8) {
             if (op == 0x0c || op == 0x0f) return U && Q && !(sz & 1) ? OP(across) : OP(undefined);
             if (sz == 3 || (sz == 2 && !Q)) return OP(undefined);
@@ -1067,19 +1128,20 @@ Cpu::Thunk decode_simd(u32 i) {
     }
     if (i >> 15 & 1) return OP(undefined);
     if (!(i >> 10 & 1)) {
-        if (U) return sz == 0 && (Q || !(i >> 14 & 1)) ? OP(ext) : OP(undefined);
+        if (U) return sz == 0 && (Q || !(i >> 14 & 1)) ? PURE(ext) : OP(undefined);
         if (!(i >> 11 & 1)) return sz == 0 ? OP(tbl) : OP(undefined);
         u32 op = bits(i, 12, 3);
-        return (op & 3) == 0 || (sz == 3 && !Q) ? OP(undefined) : OP(permute);
+        return (op & 3) == 0 || (sz == 3 && !Q) ? OP(undefined) : pick_permute(Q << 5 | sz << 3 | op, Upto<64>());
     }
     if (sz || !bits(i, 16, 4) ) return OP(undefined);
     u32 imm4 = bits(i, 11, 4), es = __builtin_ctz(bits(i, 16, 5));
     if (U) return Q ? OP(copy) : OP(undefined);
     switch (imm4) {
-    case 0: case 1: return es == 3 && !Q ? OP(undefined) : OP(copy);
-    case 3: return Q ? OP(copy) : OP(undefined);
+    case 0: return es == 3 && !Q ? OP(undefined) : pick_copy(Q << 2 | es, Upto<24>());
+    case 1: return es == 3 && !Q ? OP(undefined) : pick_dup(Q << 2 | es, Upto<8>());
+    case 3: return Q ? pick_copy(8 | Q << 2 | es, Upto<24>()) : OP(undefined);
     case 5: return Q ? (es < 3 ? OP(copy) : OP(undefined)) : (es < 2 ? OP(copy) : OP(undefined));
-    case 7: return (es == 3) == bool(Q) ? OP(copy) : OP(undefined);
+    case 7: return (es == 3) == bool(Q) ? pick_copy(16 | Q << 2 | es, Upto<24>()) : OP(undefined);
     }
     return OP(undefined);
 }

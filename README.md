@@ -11,7 +11,7 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 |---|---|
 | Homebrew programs that draw in software | Yes |
 | Buttons, sticks, touch, game controllers | Yes |
-| Sound, clock, saving to the emulated SD card, bundled assets | Yes |
+| Sound (including Opus), clock, saving to the emulated SD card, bundled assets | Yes |
 | On-screen keyboard, player account, system font (no Japanese, Chinese or Korean characters) | Yes |
 | Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Motion controls and rumble | Yes, but not yet tried on a real iPhone |

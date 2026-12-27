@@ -63,12 +63,18 @@ private:
 
 namespace a64 {
 Cpu::Thunk decode(u32 insn);
+Cpu::Thunk decode_pair(u32 insn, u32 next);
 Cpu::Thunk decode_simd(u32 insn);
 [[noreturn]] void undefined(Cpu& c, u32 i);
 
 /// Straight-line instruction.
 template <Cpu::Handler F> void seq(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
     c.st.pc = pc;
+    F(c, op->insn);
+    [[clang::musttail]] return op[1].fn(c, op + 1, left, pc + 4);
+}
+/// Straight-line instruction that can neither fault nor read its own address.
+template <Cpu::Handler F> void pure(Cpu& c, const Cpu::Op* op, s64 left, u64 pc) {
     F(c, op->insn);
     [[clang::musttail]] return op[1].fn(c, op + 1, left, pc + 4);
 }
@@ -95,6 +101,7 @@ template <Cpu::Handler F> void stop(Cpu& c, const Cpu::Op* op, s64 left, u64 pc)
     c.left = left;
 }
 #define OP(...) (&seq<__VA_ARGS__>)
+#define PURE(...) (&pure<__VA_ARGS__>)
 #define CTL(...) (&ctl<__VA_ARGS__>)
 #define STOP(...) (&stop<__VA_ARGS__>)
 }

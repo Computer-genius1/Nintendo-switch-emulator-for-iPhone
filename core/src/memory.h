@@ -52,6 +52,7 @@ public:
             if (u8* p = wtab_[page]) [[likely]] { std::memcpy(p + off, &v, sizeof(T)); return; }
         write_block(va, &v, sizeof(T));
     }
+    const u8* readable(u64 page) const { return rtab_[page]; }
     void read_block(u64 va, void* out, u64 size) const;
     void write_block(u64 va, const void* in, u64 size);
     /// Kernel-side write that ignores the guest's write permission.
