@@ -112,7 +112,7 @@ struct AboutView: View {
         NavigationStack {
             Form {
                 Section("What it runs") {
-                    Text("Homebrew programs (.nro) that draw in software. Programs that need the graphics chip, and commercial games, don't work yet.")
+                    Text("Homebrew programs (.nro). Ones with heavy 3D graphics can be slow. Commercial games don't work.")
                     Text("Games you add and the emulated SD card are in the Files app, under On My iPhone › Lantern.")
                 }
                 Section {

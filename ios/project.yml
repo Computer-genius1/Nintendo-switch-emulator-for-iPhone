@@ -19,6 +19,8 @@ targets:
       - Assets.xcassets
       - path: ../guest/prebuilt/demo.nro
         buildPhase: resources
+      - path: ../assets/DejaVuSans.ttf
+        buildPhase: resources
       - path: ../THIRD_PARTY.md
         buildPhase: resources
       - path: ../core/src
@@ -34,7 +36,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridging.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include
-        OTHER_CFLAGS: -ffp-contract=off
+        OTHER_CFLAGS: -ffp-contract=off -fno-math-errno
         GCC_WARN_64_TO_32_BIT_CONVERSION: "NO"
         # The interpreter relies on optimised tail calls, so the core is optimised in every configuration.
         GCC_OPTIMIZATION_LEVEL: "3"

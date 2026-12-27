@@ -26,7 +26,7 @@ void System::load(const std::string& path) {
         std::unique_ptr<FILE, int (*)(FILE*)> guard(f, fclose);
         EmuFileKind kind = emu_identify(path.c_str());
         if (kind == EMU_FILE_PACKAGED_GAME)
-            throw std::runtime_error("This is a packaged commercial game (NSP/XCI). They are encrypted and need GPU emulation, which this emulator does not support. It runs homebrew programs (.nro).");
+            throw std::runtime_error("This is a packaged commercial game (NSP/XCI). They are encrypted and need the console's complete operating system, which this emulator does not provide. It runs homebrew programs (.nro).");
         if (kind != EMU_FILE_HOMEBREW) throw std::runtime_error("This is not a homebrew program (.nro).");
         u8 head[0x20];
         if (fread(head, 1, sizeof head, f) != sizeof head) throw std::runtime_error("The program is incomplete; try copying it again.");
@@ -111,7 +111,9 @@ u64 System::poll(u64 now) {
     }
     if (now >= next_time_) { update_time_mem(); next_time_ = now + 1000000000; }
     update_audio(now);
+    for (size_t i = 0; i < applets.size(); i++) if (auto a = applets[i].lock()) a->update();
     u64 next = next_vsync_;
+    for (size_t i = 0; i < renderers.size(); i++) if (auto r = renderers[i].lock(); r && r->started) { r->update(now); next = std::min(next, r->next); }
     for (auto& w : audio) if (auto a = w.lock(); a && a->started && !a->queue.empty()) next = std::min(next, a->front_end);
     return next;
 }

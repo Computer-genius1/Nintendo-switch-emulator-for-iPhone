@@ -42,7 +42,7 @@ struct Session : KSession, std::enable_shared_from_this<Session> {
 
         u32 nx = w[0] >> 16 & 15, na = w[0] >> 20 & 15, nb = w[0] >> 24 & 15, nw = w[0] >> 28, words = w[1] & 0x3ff, cmode = w[1] >> 10 & 15;
         u32 p = 2;
-        IpcContext c{sys, 0, {}, {}, {}, {}, {}, {}, {}, {}};
+        IpcContext c{sys, 0, {}, {}, {}, {}, {}, {}, {}, {}, {}};
         if (w[1] >> 31) {
             u32 sp = w[p++], handles = (sp >> 1 & 15) + (sp >> 5 & 15);
             if (sp & 1) p += 2;
@@ -84,6 +84,10 @@ struct Session : KSession, std::enable_shared_from_this<Session> {
             if (it == domain.end()) return reply(sys, tls, c, make_result(10, 261), true);
             target = it->second;
             payload_end = std::min(payload_end, h + 4 + (w[h] >> 16) / 4);
+            for (u32 i = 0, at = h + 4 + (w[h] >> 16) / 4; i < (w[h] >> 8 & 0xff) && at + i < 64; i++) {
+                auto o = domain.find(w[at + i]);
+                c.in_objects.push_back(o == domain.end() ? nullptr : o->second);
+            }
             h += 4;
             if (h + 4 > 64) return kres::OutOfRange;
         }
@@ -95,7 +99,7 @@ struct Session : KSession, std::enable_shared_from_this<Session> {
     }
 
     Result control(System& sys, u64 tls, const u32* hdr) {
-        IpcContext c{sys, hdr[2], {}, {}, {}, {}, {}, {}, {}, {}};
+        IpcContext c{sys, hdr[2], {}, {}, {}, {}, {}, {}, {}, {}, {}};
         switch (c.command) {
         case 0: domain[1] = root; next_object = 2; c.push<u32>(1); break;                // convert to domain
         case 2: case 4: c.out_move.push_back(shared_from_this()); break;                  // clone

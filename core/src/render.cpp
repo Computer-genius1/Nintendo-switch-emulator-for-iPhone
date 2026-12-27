@@ -100,7 +100,7 @@ inline float quantize(u32 kind, float z) {
     case 0x0a: case 0x19: case 0x1e: case 0x1f: return z;
     case 0x13: return float(u32(std::clamp(z, 0.0f, 1.0f) * 65535.0f + 0.5f));
     }
-    return float(u32(double(std::clamp(z, 0.0f, 1.0f)) * 16777215.0 + 0.5));
+    return std::nearbyintf(std::clamp(z, 0.0f, 1.0f) * 16777215.0f);
 }
 inline float load_depth(u32 kind, const u8* p) {
     u32 v = 0;
@@ -215,7 +215,39 @@ void TileWorker::add_quad(const Tri& t, const float* pl, s32 x, s32 y, const u8*
         const Layout& l = *s.depth.layout;
         u8* base = s.depth.row(t.layer);
         u32 any = 0;
-        for (u32 k = 0; k < s.samples; k++) for (int j = 0; j < 4; j++) {
+        if (s.samples == 1 && s.ztest && !s.stest && s.depth_kind != 0x13 && s.depth.bpp == 4 && u32(y) + 1 < l.y.size()) {
+            // The usual case, a quad at a time. Its pixels are neighbours in memory.
+            f4 z = t.z0 + t.zx * (float(x) + f4{0.5f, 1.5f, 0.5f, 1.5f} - t.x0) + t.zy * (float(y) + f4{0.5f, 0.5f, 1.5f, 1.5f} - t.y0);
+            z = __builtin_elementwise_min(__builtin_elementwise_max(z, f4(t.zmin)), f4(t.zmax));
+            u8 *r0 = base + l.x[u32(x)] + l.y[u32(y)], *r1 = base + l.x[u32(x)] + l.y[u32(y) + 1];
+            u4 old;
+            std::memcpy(&old, r0, 8); std::memcpy(reinterpret_cast<u8*>(&old) + 8, r1, 8);
+            bool is_float = s.depth_kind == 0x0a, low = s.depth_kind == 0x16;
+            f4 was;
+            u4 now;
+            if (is_float) { was = std::bit_cast<f4>(old); now = std::bit_cast<u4>(z); }
+            else {
+                z = __builtin_elementwise_rint(__builtin_elementwise_min(__builtin_elementwise_max(z, f4(0.0f)), f4(1.0f)) * 16777215.0f);
+                was = __builtin_convertvector(low ? old & 0xffffffu : old >> 8, f4);
+                now = __builtin_convertvector(z, u4);
+                now = low ? now | (old & 0xff000000u) : now << 8 | (old & 255u);
+            }
+            typedef s32 i4 __attribute__((ext_vector_type(4)));
+            i4 ok;
+            switch (s.zfunc) {
+            case 0: ok = i4(0); break; case 1: ok = z < was; break; case 2: ok = z == was; break; case 3: ok = z <= was; break; case 4: ok = z > was; break;
+            case 5: ok = z != was; break; case 6: ok = z >= was; break; default: ok = i4(-1);
+            }
+            ok &= -(i4(keep[0]) >> i4{0, 1, 2, 3} & 1);
+            i4 bits = ok & i4{1, 2, 4, 8};
+            keep[0] = u8(bits[0] | bits[1] | bits[2] | bits[3]);
+            any = keep[0];
+            if (any && s.early_write && s.zwrite) {
+                // Pixels outside the triangle may belong to another one, but never to another thread.
+                old = (u4(ok) & now) | (~u4(ok) & old);
+                std::memcpy(r0, &old, 8); std::memcpy(r1, reinterpret_cast<u8*>(&old) + 8, 8);
+            }
+        } else for (u32 k = 0; k < s.samples; k++) for (int j = 0; j < 4; j++) {
             if (!(keep[k] >> j & 1)) continue;
             s32 px = x + (j & 1), py = y + (j >> 1);
             float z = t.z0 + t.zx * (float(px) + float(s.sample_x[k]) / 256 - t.x0) + t.zy * (float(py) + float(s.sample_y[k]) / 256 - t.y0);

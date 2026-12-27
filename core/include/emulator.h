@@ -46,6 +46,21 @@ bool emu_copy_frame(Emulator* _Nonnull e, uint32_t* _Nonnull rgba, size_t capaci
 /// Reads up to `frames` stereo 48 kHz 16-bit frames; returns how many were available.
 size_t emu_read_audio(Emulator* _Nonnull e, int16_t* _Nonnull samples, size_t frames);
 
+/// TrueType font programs get when they ask for the system's; optional, set before emu_load.
+void emu_set_font(Emulator* _Nonnull e, const char* _Nonnull path);
+
+/// Text the program wants the player to type. All strings are UTF-8.
+typedef struct {
+    uint32_t id;                                                // changes with every request
+    uint32_t min_length, max_length;                            // in UTF-16 units
+    bool password, multiline, number;
+    char title[256], message[1024], hint[1024], text[4096];     // `text` is the suggested answer
+} EmuTextRequest;
+/// Id of the request waiting for an answer, or 0. Fills `out` when it isn't NULL.
+uint32_t emu_text_request(Emulator* _Nonnull e, EmuTextRequest* _Nullable out);
+/// Answers a request; NULL cancels it.
+void emu_answer_text(Emulator* _Nonnull e, uint32_t id, const char* _Nullable text);
+
 typedef enum { EMU_FILE_UNKNOWN = 0, EMU_FILE_HOMEBREW = 1, EMU_FILE_PACKAGED_GAME = 2, EMU_FILE_UNREADABLE = 3 } EmuFileKind;
 /// Looks only at the first bytes of the file.
 EmuFileKind emu_identify(const char* _Nonnull path);

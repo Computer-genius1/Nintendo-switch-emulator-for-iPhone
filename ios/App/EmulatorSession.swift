@@ -1,10 +1,27 @@
 import AVFoundation
 import UIKit
 
+/// Text a program asks the player to type.
+struct TextQuestion: Identifiable, Equatable {
+    let id: UInt32
+    let title, message, hint, text: String
+    let isPassword, isNumber: Bool
+
+    init(_ request: UnsafePointer<EmuTextRequest>) {
+        func string<T>(_ field: KeyPath<EmuTextRequest, T>) -> String {
+            withUnsafeBytes(of: request.pointee[keyPath: field]) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+        id = request.pointee.id
+        title = string(\.title); message = string(\.message); hint = string(\.hint); text = string(\.text)
+        isPassword = request.pointee.password; isNumber = request.pointee.number
+    }
+}
+
 /// Runs one game on its own thread, from start until it ends or the player closes it.
 final class EmulatorSession: ObservableObject {
     enum State: Equatable { case running, finished, failed(String) }
     @Published private(set) var state: State = .running
+    @Published private(set) var question: TextQuestion?
 
     private final class Shared {
         let core: OpaquePointer
@@ -28,12 +45,16 @@ final class EmulatorSession: ObservableObject {
         }
         let shared = Shared(core)
         self.shared = shared
+        if let font = Bundle.main.path(forResource: "DejaVuSans", ofType: "ttf") { emu_set_font(core, font) }
         guard emu_load(core, game.url.path) else {
             state = .failed(String(cString: emu_error(core)))
             return
         }
         startAudio(shared)
         let thread = Thread { [weak self, condition] in
+            var asked: UInt32 = 0
+            let request = UnsafeMutablePointer<EmuTextRequest>.allocate(capacity: 1)
+            defer { request.deallocate() }
             while true {
                 condition.lock()
                 while let self, self.paused && !self.stopping { condition.wait() }
@@ -41,6 +62,13 @@ final class EmulatorSession: ObservableObject {
                 condition.unlock()
                 if stop { return }
                 let status = emu_run(shared.core, 8)
+                let id = emu_text_request(shared.core, nil)
+                if id != asked {
+                    asked = id
+                    let question = emu_text_request(shared.core, request) == 0 ? nil : TextQuestion(request)
+                    // A program may ask again at once; let the last question leave the screen first.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.question = question }
+                }
                 if status == EMU_RUNNING { continue }
                 let result: State = status == EMU_CRASHED ? .failed(String(cString: emu_error(shared.core))) : .finished
                 DispatchQueue.main.async { self?.state = result }
@@ -78,6 +106,13 @@ final class EmulatorSession: ObservableObject {
         guard let shared else { return }
         var input = input
         emu_set_input(shared.core, &input)
+    }
+
+    /// Answers the question on screen; nil cancels it.
+    func answer(_ text: String?) {
+        guard let shared, let question else { return }
+        self.question = nil
+        emu_answer_text(shared.core, question.id, text)
     }
 
     /// Fetches the newest frame if there is one the caller hasn't seen.

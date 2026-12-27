@@ -66,6 +66,33 @@ size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
     return n / 2;
 }
 
+void emu_set_font(Emulator* e, const char* path) { e->sys.font_path = path; }
+uint32_t emu_text_request(Emulator* e, EmuTextRequest* out) {
+    std::lock_guard lock(e->sys.host_lock);
+    auto t = e->sys.text.lock();
+    if (!t || t->state != TextRequest::Waiting) return 0;
+    if (out) {
+        *out = {};
+        out->id = t->id; out->min_length = t->min_length; out->max_length = t->max_length;
+        out->password = t->password; out->multiline = t->multiline; out->number = t->number;
+        auto put = [](char* to, size_t n, const std::string& s) {
+            size_t k = std::min(n - 1, s.size());
+            while (k < s.size() && k && (u8(s[k]) & 0xc0) == 0x80) k--;      // never cut a character in half
+            std::memcpy(to, s.data(), k);
+        };
+        put(out->title, sizeof out->title, t->title); put(out->message, sizeof out->message, t->message);
+        put(out->hint, sizeof out->hint, t->hint); put(out->text, sizeof out->text, t->text);
+    }
+    return t->id;
+}
+void emu_answer_text(Emulator* e, uint32_t id, const char* text) {
+    std::lock_guard lock(e->sys.host_lock);
+    auto t = e->sys.text.lock();
+    if (!t || t->id != id || t->state != TextRequest::Waiting) return;
+    if (text) t->text = text;
+    t->state = text ? TextRequest::Answered : TextRequest::Canceled;
+}
+
 EmuFileKind emu_identify(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return EMU_FILE_UNREADABLE;

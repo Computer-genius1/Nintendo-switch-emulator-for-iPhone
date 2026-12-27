@@ -34,6 +34,7 @@ ServiceRef common_state() {
         case 13: case 61: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
         case 50: case 55: return value<u8>(c, 0);
         case 60: c.push<u32>(1280); c.push<u32>(720); return 0;
+        case 53: for (int i = 0; i < 4; i++) c.push<u32>(0); return 0;
         case 10: case 11: case 12: case 52: case 66: case 67: case 90: return 0;
         case 91: return value<u32>(c, 0x00020003);
         }
@@ -46,7 +47,13 @@ ServiceRef self_controller() {
         case 0: c.sys.kernel.finished = true; return 0;
         case 1: case 2: case 3: case 4: case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20:
         case 45: case 50: case 51: case 60: case 61: case 62: case 64: case 65: case 68: case 72: case 80: case 100: case 120: return 0;
-        case 9: case 91: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+        case 9: {                                  // a library applet may be started now: always
+            auto e = std::make_shared<KEvent>();
+            e->set = true;
+            c.out_copy.push_back(e);
+            return 0;
+        }
+        case 91: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
         case 40: return value<u64>(c, kLayerId);
         case 63: return value<u32>(c, 0);
         case 67: case 69: return value<u8>(c, 0);
@@ -58,10 +65,17 @@ ServiceRef self_controller() {
 ServiceRef app_functions() {
     return service("am:IApplicationFunctions", [](IpcContext& c) -> Result {
         switch (c.command) {
-        case 1: return make_result(128, 2);       // no launch parameter
+        case 1: {
+            if (c.arg<u32>() != 2) return make_result(128, 2);       // no launch parameter
+            std::vector<u8> d(0x88);                                 // the preselected user
+            u32 magic = 0xc79497ca;
+            auto u = user_id();
+            std::memcpy(d.data(), &magic, 4); d[4] = 1; std::memcpy(&d[8], u.data(), 16);
+            return object(c, make_applet_storage(std::move(d)));
+        }
         case 20: return value<u64>(c, 0);
         case 21: return value<u64>(c, 0x53552d6e65);   // "en-US"
-        case 22: case 30: case 31: case 32: case 33: case 60: case 67: case 68: case 70: case 72: case 80: case 90: case 131: case 170: return 0;
+        case 22: case 30: case 31: case 32: case 33: case 60: case 66: case 67: case 68: case 70: case 100: case 101: case 102: case 1000: case 72: case 80: case 90: case 131: case 170: return 0;
         case 23: { char v[16] = "1.0.0"; for (char ch : v) c.push(ch); return 0; }
         case 40: return value<u8>(c, 1);
         case 50: c.push<u64>(0); c.push<u64>(0); return 0;
@@ -94,7 +108,7 @@ ServiceRef applet_proxy() {
             return unknown_command(a, "am:IAudioController");
         }));
         case 4: return object(c, stub("am:IDisplayController"));
-        case 11: return object(c, stub("am:ILibraryAppletCreator"));
+        case 11: return object(c, make_applet_creator());
         case 20: return object(c, app_functions());
         case 1000: return object(c, stub("am:IDebugFunctions"));
         }
@@ -193,7 +207,8 @@ Result hid(IpcContext& c) {
         return 0;
     }));
     case 1: case 11: case 21: case 31: case 91: case 103: case 104: case 109:    // activate a device
-    case 66: case 67: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131: case 201: case 206: return 0;
+    case 66: case 67: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131: case 201: case 206:
+    case 303: case 304: case 305: case 306: case 307: case 309: case 310: return 0;
     case 101: return value<u32>(c, 0x1f);
     case 106: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
     case 108: return value<u64>(c, 1);
@@ -503,6 +518,120 @@ Result audio_out(IpcContext& c) {
     }
     return unknown_command(c, "audout:u");
 }
+
+// ---- Account ----
+constexpr u8 kAvatar[] = {
+    255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,219,0,67,0,20,14,15,18,15,13,20,
+    18,16,18,23,21,20,24,30,50,33,30,28,28,30,61,44,46,36,50,73,64,76,75,71,64,70,69,80,90,115,98,80,
+    85,109,86,69,70,100,136,101,109,119,123,129,130,129,78,96,141,151,140,125,150,115,126,129,124,255,219,0,67,1,21,23,
+    23,30,26,30,59,33,33,59,124,83,70,83,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,
+    124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,124,255,192,
+    0,17,8,0,64,0,64,3,1,34,0,2,17,1,3,17,1,255,196,0,23,0,1,1,1,1,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,6,5,1,255,196,0,48,16,0,2,1,3,2,3,6,3,9,0,0,0,0,0,0,0,1,
+    2,0,3,4,17,6,18,33,49,145,5,65,97,129,161,177,19,35,193,50,51,81,98,113,209,225,240,241,255,196,0,25,
+    1,0,2,3,1,0,0,0,0,0,0,0,0,0,0,0,0,0,4,1,2,5,3,255,196,0,31,17,0,2,3,0,
+    1,5,1,0,0,0,0,0,0,0,0,0,0,2,1,3,17,33,4,19,49,50,65,18,255,218,0,12,3,1,0,2,
+    17,3,17,0,63,0,223,136,137,148,58,34,38,61,230,162,182,160,219,40,41,184,96,120,144,112,189,123,253,165,149,25,
+    231,22,8,153,136,242,108,68,196,182,212,180,42,62,219,138,77,68,119,48,59,135,159,12,205,165,101,117,12,164,50,145,
+    144,65,200,34,75,35,39,180,4,52,79,131,177,17,40,72,136,136,1,143,169,46,218,133,154,209,76,134,174,72,39,242,
+    142,126,227,203,50,82,84,106,123,102,169,107,78,186,242,162,72,97,224,113,199,168,29,100,188,210,233,179,183,192,189,158,
+    194,81,105,123,182,97,82,209,178,66,141,233,224,57,17,237,235,39,102,254,150,182,111,137,90,228,240,64,62,24,241,60,
+    9,250,117,150,191,59,115,164,87,236,82,68,68,203,25,17,17,0,56,202,174,165,88,6,82,48,65,25,4,73,251,205,
+    52,25,183,89,213,10,9,251,21,57,15,208,244,253,227,181,53,1,86,106,54,56,200,60,107,115,30,56,31,95,246,97,
+    87,185,175,114,219,171,213,122,135,36,141,199,128,207,224,59,163,148,213,100,115,184,113,118,89,224,218,182,211,47,191,55,
+    117,148,32,238,165,196,159,50,56,122,202,26,52,105,208,164,180,169,40,68,81,128,4,130,165,90,173,22,45,70,163,211,
+    98,49,149,98,14,38,215,103,234,42,136,251,47,190,98,49,251,192,0,43,228,57,255,0,121,203,93,85,141,206,232,35,
+    44,20,209,56,172,174,161,148,134,82,50,8,57,4,78,196,78,194,98,234,75,230,161,110,182,212,200,221,88,29,199,60,
+    66,255,0,63,67,54,164,126,161,168,207,218,213,85,142,66,5,85,240,24,207,185,51,191,78,191,167,231,225,75,39,20,
+    204,136,137,166,44,34,34,0,80,105,155,230,220,214,110,70,220,23,66,79,28,247,129,239,214,81,200,110,203,168,212,251,
+    78,217,144,224,154,129,124,137,193,244,50,230,103,117,43,143,177,244,98,185,216,63,255,217,};
+Result profile(IpcContext& c) {
+    struct { std::array<u64, 2> id; u64 edited; char name[32]; } base = {user_id(), 0, "Player"};
+    switch (c.command) {
+    case 0: { u8 data[0x80] = {}; c.write_buf(0, data, sizeof data); return value(c, base); }
+    case 1: return value(c, base);
+    case 10: return value<u32>(c, sizeof kAvatar);
+    case 11: c.write_buf(0, kAvatar, sizeof kAvatar); return value<u32>(c, sizeof kAvatar);
+    }
+    return unknown_command(c, "acc:IProfile");
+}
+Result account(IpcContext& c) {
+    switch (c.command) {
+    case 0: return value<u32>(c, 1);
+    case 1: return value<u8>(c, c.arg<std::array<u64, 2>>() == user_id());
+    case 2: case 3: { std::array<u64, 2> ids[8] = {user_id()}; c.write_buf(0, ids, sizeof ids); return 0; }
+    case 4: case 51: return value(c, user_id());
+    case 5: return c.arg<std::array<u64, 2>>() == user_id() ? object(c, service("acc:IProfile", profile)) : make_result(124, 100);
+    case 50: return value<u8>(c, 0);
+    case 100: case 140: return 0;
+    }
+    return unknown_command(c, "acc");
+}
+
+// ---- Battery ----
+Result power(IpcContext& c) {
+    switch (c.command) {
+    case 0: return value<u32>(c, 100);
+    case 1: return value<u32>(c, 1);               // charging
+    case 2: case 3: case 5: case 6: case 8: case 9: case 10: case 11: return 0;
+    case 4: case 14: return value<u8>(c, 1);
+    case 7: return object(c, service("psm:IPsmSession", [](IpcContext& s) -> Result {
+        if (s.command == 0) { s.out_copy.push_back(std::make_shared<KEvent>()); return 0; }
+        return s.command <= 4 ? 0 : unknown_command(s, "psm:IPsmSession");
+    }));
+    case 12: return value<u32>(c, 3);
+    case 13: case 15: return value<double>(c, 100);
+    case 16: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+    }
+    return unknown_command(c, "psm");
+}
+
+// ---- Network state: never connected ----
+Result network(IpcContext& c) {
+    switch (c.command) {
+    case 1: return value<u64>(c, 1);
+    case 4: return object(c, service("nifm:IRequest", [](IpcContext& r) -> Result {
+        switch (r.command) {
+        case 0: return value<u32>(r, 1);                             // free
+        case 1: return make_result(110, 300);
+        case 2: for (int i = 0; i < 2; i++) r.out_copy.push_back(std::make_shared<KEvent>()); return 0;
+        case 3: case 4: case 5: case 6: case 8: case 9: case 10: case 11: return 0;
+        }
+        return unknown_command(r, "nifm:IRequest");
+    }));
+    case 5: case 12: case 15: case 18: return make_result(110, 300);
+    case 16: return 0;
+    case 17: case 20: case 21: return value<u8>(c, 0);
+    }
+    return unknown_command(c, "nifm:IGeneralService");
+}
+
+// ---- Shared font ----
+constexpr u32 kFontMemory = 0x1100000, kFontKinds = 6;
+ServiceRef shared_font(System& sys) {
+    FILE* f = sys.font_path.empty() ? nullptr : fopen(sys.font_path.c_str(), "rb");
+    if (!f) return nullptr;
+    if (!sys.font_mem) sys.font_mem = std::make_shared<KSharedMemory>(sys.kernel.mem.alloc_backing(kFontMemory), kFontMemory);
+    u32 size = u32(fread(sys.font_mem->host + 8, 1, kFontMemory - 8, f));
+    fclose(f);
+    return service("pl", [size](IpcContext& c) -> Result {          // every kind is the same font
+        switch (c.command) {
+        case 0: return 0;
+        case 1: return value<u32>(c, 1);
+        case 2: return value<u32>(c, size);
+        case 3: return value<u32>(c, 8);
+        case 4: c.out_copy.push_back(c.sys.font_mem); return 0;
+        case 5: case 6: {
+            u32 kinds[kFontKinds], offsets[kFontKinds], sizes[kFontKinds];
+            for (u32 i = 0; i < kFontKinds; i++) { kinds[i] = i; offsets[i] = 8; sizes[i] = size; }
+            c.write_buf(0, kinds, sizeof kinds); c.write_buf(1, offsets, sizeof offsets); c.write_buf(2, sizes, sizeof sizes);
+            c.push<u32>(1); c.push<u32>(kFontKinds);
+            return 0;
+        }
+        }
+        return unknown_command(c, "pl");
+    });
+}
 } // namespace
 
 ServiceRef System::open_service(const std::string& n) {
@@ -529,6 +658,13 @@ ServiceRef System::open_service(const std::string& n) {
     });
     if (n == "nvdrv" || n == "nvdrv:a" || n == "nvdrv:s" || n == "nvdrv:t") return std::make_shared<NvDriver>();
     if (n == "audout:u") return service("audout:u", audio_out);
+    if (n == "acc:u0" || n == "acc:u1" || n == "acc:su") return service("acc", account);
+    if (n == "psm") return service("psm", power);
+    if (n == "nifm:u" || n == "nifm:s" || n == "nifm:a") return service("nifm", [](IpcContext& c) -> Result {
+        return c.command == 4 || c.command == 5 ? object(c, service("nifm:IGeneralService", network)) : unknown_command(c, "nifm");
+    });
+    if (n == "pl:u" || n == "pl:s") return shared_font(*this);
+    if (n == "audren:u") return make_audio_renderer_manager();
     if (n == "fsp-srv") return make_filesystem(*this);
     if (n == "csrng") return service("csrng", [](IpcContext& c) -> Result {
         if (c.command) return unknown_command(c, "csrng");

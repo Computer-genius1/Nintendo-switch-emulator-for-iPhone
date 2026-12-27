@@ -132,9 +132,39 @@ static void audio(void) {
     CHECK("audio plays in real time", done == 2 && ms >= 75 && ms < 500);
     audoutStopAudioOut(); audoutExit();
 }
+// The host always gives the same answer; refuse it once to see it asked again.
+static int text_checks;
+static SwkbdTextCheckResult check_text(char* s, size_t n) {
+    return text_checks++ ? SwkbdTextCheckResult_OK : (strncpy(s, "try again", n), SwkbdTextCheckResult_Bad);
+}
+static void system_services(void) {
+    AccountUid uid; AccountProfile profile; AccountProfileBase base; AccountUserData data; s32 users = 0; u32 size = 0;
+    static u8 image[0x20000];
+    CHECK("user account", R_SUCCEEDED(accountInitialize(AccountServiceType_Application)) && R_SUCCEEDED(accountGetUserCount(&users)) && users == 1 && R_SUCCEEDED(accountGetPreselectedUser(&uid)));
+    CHECK("user profile", R_SUCCEEDED(accountGetProfile(&profile, uid)) && R_SUCCEEDED(accountProfileGet(&profile, &data, &base)) && !strcmp(base.nickname, "Player"));
+    CHECK("user picture", R_SUCCEEDED(accountProfileLoadImage(&profile, image, sizeof image, &size)) && size > 100 && image[0] == 0xff && image[1] == 0xd8);
+    accountProfileClose(&profile);
+    AccountUid picked = {0}; PselUserSelectionSettings pick = {0};
+    CHECK("user picker", R_SUCCEEDED(pselShowUserSelector(&picked, &pick)) && !memcmp(&picked, &uid, sizeof uid));
+    accountExit();
+    u32 percent = 0;
+    CHECK("battery", R_SUCCEEDED(psmInitialize()) && R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)) && percent == 100);
+    psmExit();
+    PlFontData fonts[PlSharedFontType_Total]; s32 n = 0;
+    CHECK("system font", R_SUCCEEDED(plInitialize(PlServiceType_User)) && R_SUCCEEDED(plGetSharedFont(0, fonts, PlSharedFontType_Total, &n)) && n == PlSharedFontType_Total && !memcmp(fonts[0].address, "\0\1\0\0", 4));
+    plExit();
+    NifmInternetConnectionType type; u32 strength; NifmInternetConnectionStatus status;
+    CHECK("no network", R_SUCCEEDED(nifmInitialize(NifmServiceType_User)) && R_FAILED(nifmGetInternetConnectionStatus(&type, &strength, &status)));
+    nifmExit();
+    SwkbdConfig k; char text[64] = "";
+    swkbdCreate(&k, 0); swkbdConfigMakePresetDefault(&k); swkbdConfigSetHeaderText(&k, "Title"); swkbdConfigSetInitialText(&k, "before"); swkbdConfigSetTextCheckCallback(&k, check_text);
+    CHECK("keyboard", R_SUCCEEDED(swkbdShow(&k, text, sizeof text)) && !strcmp(text, "gr\u00fc\u00df dich"));
+    CHECK("keyboard text check", text_checks == 2);
+    swkbdClose(&k);
+}
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio();
+    threads(); files(); misc(); audio(); system_services();
     say("DONE failures=%d", failures);
     return 0;
 }

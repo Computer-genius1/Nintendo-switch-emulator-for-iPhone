@@ -10,6 +10,7 @@ struct PlayerView: View {
     @AppStorage("swapFaceButtons") private var swapFaceButtons = false
     @AppStorage("alwaysShowControls") private var alwaysShowControls = false
     @State private var showingMenu = false
+    @State private var typed = ""
 
     init(game: Game) {
         self.game = game
@@ -33,6 +34,15 @@ struct PlayerView: View {
             Button("Quit game", role: .destructive) { close() }
             Button("Keep playing", role: .cancel) {}
         }
+        .alert(questionTitle, isPresented: Binding(get: { session.question != nil }, set: { _ in }), presenting: session.question) { question in
+            Group {
+                if question.isPassword { SecureField(question.hint, text: $typed) } else { TextField(question.hint, text: $typed) }
+            }
+            .keyboardType(question.isNumber ? .numbersAndPunctuation : .default)
+            Button("OK") { session.answer(typed) }
+            Button("Cancel", role: .cancel) { session.answer(nil) }
+        } message: { Text($0.message) }
+        .onChange(of: session.question) { if let question = $0 { typed = question.text } }
         .onChange(of: showingMenu) { session.setPaused($0 || phase != .active) }
         .onChange(of: phase) { session.setPaused($0 != .active || showingMenu) }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -40,6 +50,10 @@ struct PlayerView: View {
         .onChange(of: session.state) { if $0 == .finished { close() } }
     }
 
+    private var questionTitle: String {
+        let title = session.question?.title ?? ""
+        return title.isEmpty ? "Enter text" : title
+    }
     private func close() { session.stop(); dismiss() }
 
     @ViewBuilder private var ended: some View {

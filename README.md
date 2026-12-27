@@ -12,6 +12,7 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 | Homebrew programs that draw in software | Yes |
 | Buttons, sticks, touch, game controllers | Yes |
 | Sound, clock, saving to the emulated SD card, bundled assets | Yes |
+| On-screen keyboard, player account, system font (no Japanese, Chinese or Korean characters) | Yes |
 | Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Networking, motion, rumble | Not yet |
 | Commercial games (NSP, XCI) | **No**. They are encrypted and need most of the console's operating system |
@@ -43,6 +44,7 @@ choose your team under Signing, and run.
 |---|---|
 | `core/` | The emulator in portable C++20, with a C interface in `core/include/emulator.h` |
 | `ios/` | The iPhone app (SwiftUI) |
+| `assets/` | The font given to programs that ask for the system font |
 | `guest/` | Programs that run *inside* the emulator: the demo, a system test and a GPU test, with prebuilt copies |
 | `tools/emu.cpp` | Runs a program without a screen, for testing |
 | `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip; damaged files check robustness |

@@ -7,7 +7,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 option(SANITIZE "Build with address and undefined behaviour sanitizers" OFF)
 # Fusing a*b+c would change guest floating point results on ARM hosts.
-add_compile_options(-Wall -Wextra -Wno-pass-failed -ffp-contract=off)
+add_compile_options(-Wall -Wextra -Wno-pass-failed -ffp-contract=off -fno-math-errno)
 if(SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   # compiler-rt supplies the 128-bit overflow helper that libgcc lacks.
@@ -20,3 +20,4 @@ find_package(Threads REQUIRED)
 target_link_libraries(core PUBLIC Threads::Threads)
 add_executable(emu tools/emu.cpp)
 target_link_libraries(emu core)
+target_compile_definitions(emu PRIVATE EMU_FONT="${CMAKE_CURRENT_SOURCE_DIR}/assets/DejaVuSans.ttf")

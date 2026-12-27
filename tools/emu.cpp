@@ -1,5 +1,6 @@
 // Headless runner used for testing: runs a program, feeds it scripted input and saves a frame.
 //   emu program.nro [--ms N] [--shot out.ppm] [--sd DIR] [--press MS:BUTTONS[:LEN]] [--touch MS:X,Y] [--exit-at MS] [--wav out.wav]
+//       [--text ANSWER] [--font FONT.ttf]
 #include "emulator.h"
 #include <cstdio>
 #include <cstdlib>
@@ -8,7 +9,8 @@
 #include <vector>
 int main(int argc, char** argv) {
     if (argc < 2) { fprintf(stderr, "usage: emu program.nro [options]\n"); return 2; }
-    std::string shot, sd = ".", wav;
+    std::string shot, sd = ".", wav, answer, font = EMU_FONT;
+    bool answers = false;
     long ms = 1000, exit_at = -1;
     struct Ev { long at, len; unsigned buttons; int x, y; };
     std::vector<Ev> evs;
@@ -18,6 +20,8 @@ int main(int argc, char** argv) {
         else if (o == "--shot") shot = v;
         else if (o == "--sd") sd = v;
         else if (o == "--wav") wav = v;
+        else if (o == "--text") { answer = v; answers = true; }
+        else if (o == "--font") font = v;
         else if (o == "--exit-at") exit_at = atol(v);
         else if (o == "--press") { Ev e{0, 100, 0, -1, 0}; sscanf(v, "%ld:%x:%ld", &e.at, &e.buttons, &e.len); evs.push_back(e); }
         else if (o == "--touch") { Ev e{0, 100, 0, 0, 0}; sscanf(v, "%ld:%d,%d", &e.at, &e.x, &e.y); evs.push_back(e); }
@@ -25,6 +29,7 @@ int main(int argc, char** argv) {
     }
     Emulator* e = emu_create(sd.c_str(), 512ull << 20, [](void*, const char* s) { fprintf(stderr, "[log] %s\n", s); }, nullptr);
     if (!e) return 2;
+    emu_set_font(e, font.c_str());
     if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); emu_destroy(e); return 1; }
     EmuStatus st = EMU_RUNNING;
     std::vector<uint32_t> px(1920 * 1080);
@@ -36,6 +41,11 @@ int main(int argc, char** argv) {
         emu_set_input(e, &in);
         if (exit_at >= 0 && t >= exit_at) { emu_request_exit(e); exit_at = -1; }
         st = emu_run(e, 5);
+        EmuTextRequest ask;
+        if (emu_text_request(e, &ask)) {
+            fprintf(stderr, "[text] title=%s message=%s hint=%s text=%s max=%u\n", ask.title, ask.message, ask.hint, ask.text, ask.max_length);
+            emu_answer_text(e, ask.id, answers ? answer.c_str() : nullptr);
+        }
         frames += emu_copy_frame(e, px.data(), px.size(), &w, &h, &serial);
         int16_t s[4096]; size_t n;
         while ((n = emu_read_audio(e, s, 2048))) pcm.insert(pcm.end(), s, s + n * 2);

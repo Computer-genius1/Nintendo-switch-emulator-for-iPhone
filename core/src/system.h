@@ -1,5 +1,6 @@
 #pragma once
 #include "kernel.h"
+#include <array>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,7 @@ struct IpcContext {
     std::vector<u8> in;
     std::vector<IpcBuffer> in_bufs, out_bufs;
     std::vector<u32> in_handles;
+    std::vector<ServiceRef> in_objects;
 
     std::vector<u8> out;
     std::vector<ServiceRef> out_objects;
@@ -85,6 +87,26 @@ struct AudioOut {
     float volume = 1.0f;
 };
 
+/// Mixes voices into the output every five milliseconds while started.
+struct AudioRenderer {
+    virtual ~AudioRenderer() = default;
+    virtual void update(u64 now) = 0;
+    bool started = false;
+    u64 next = 0;
+};
+
+/// Text a program asks the player for. Shared with the host; guarded by host_lock.
+struct TextRequest {
+    enum State { Waiting, Answered, Canceled } state = Waiting;
+    u32 id = 0, min_length = 0, max_length = 0;
+    bool password = false, multiline = false, number = false;
+    std::string title, message, hint, text;        // `text` starts as the suggestion and ends as the answer
+};
+struct LibraryApplet {
+    virtual ~LibraryApplet() = default;
+    virtual void update() = 0;
+};
+
 /// Everything making up one emulated console.
 struct System {
     System(std::string sd_dir, u64 memory_size);
@@ -100,11 +122,14 @@ struct System {
     void log(const std::string& s);
     void log_once(const std::string& s) { if (seen_.insert(s).second) log(s); }
 
-    std::string sd_dir, rom_path;
+    std::string sd_dir, rom_path, font_path;
     Kernel kernel;
     Display display;
     u32 syncpts[192] = {}, next_syncpt = 32;   // graphics progress counters
     std::vector<std::weak_ptr<AudioOut>> audio;
+    std::vector<std::weak_ptr<AudioRenderer>> renderers;
+    std::vector<std::weak_ptr<LibraryApplet>> applets;
+    std::shared_ptr<KSharedMemory> font_mem;
     std::shared_ptr<KEvent> applet_event = std::make_shared<KEvent>();
     std::deque<u32> applet_messages;
     std::shared_ptr<KSharedMemory> hid_mem, time_mem;
@@ -116,6 +141,8 @@ struct System {
     InputState input;
     Frame frame;
     std::deque<s16> pcm;
+    std::weak_ptr<TextRequest> text;
+    u32 text_serial = 0;
 
     void update_time_mem();
 private:
@@ -126,3 +153,7 @@ private:
 };
 
 ServiceRef make_filesystem(System& sys);
+ServiceRef make_audio_renderer_manager();
+ServiceRef make_applet_creator();
+ServiceRef make_applet_storage(std::vector<u8> data);
+std::array<u64, 2> user_id();
