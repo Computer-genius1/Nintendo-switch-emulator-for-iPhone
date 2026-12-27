@@ -15,7 +15,7 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 | On-screen keyboard, player account, system font (no Japanese, Chinese or Korean characters) | Yes |
 | Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Motion controls and rumble | Yes, but not yet tried on a real iPhone |
-| Networking | Yes, except secure (HTTPS) connections through the console's own service |
+| Networking | Yes, including secure (HTTPS) connections. Not yet tried on a real iPhone |
 | Commercial games (NSP, XCI) | **No**. They are encrypted and need most of the console's operating system |
 
 The app says so clearly when you add something it can't run. A small original game, *Firefly Lantern*, is built in
@@ -51,7 +51,7 @@ choose your team under Signing, and run.
 | `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip; damaged files check robustness |
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
+cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
 tests/run_difftest.sh && tests/run_guest_tests.sh build/emu
 build/emu game.nro --ms 3000 --shot frame.ppm
 ```

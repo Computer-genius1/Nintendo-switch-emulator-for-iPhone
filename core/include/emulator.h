@@ -60,6 +60,9 @@ void emu_set_font(Emulator* _Nonnull e, const char* _Nonnull path);
 /// Whether programs may use the network; off unless set. Call before emu_load.
 void emu_allow_network(Emulator* _Nonnull e, bool allow);
 
+/// PEM file of the certificate authorities secure connections trust. Call before emu_load.
+void emu_set_certificates(Emulator* _Nonnull e, const char* _Nonnull path);
+
 /// Text the program wants the player to type. All strings are UTF-8.
 typedef struct {
     uint32_t id;                                                // changes with every request

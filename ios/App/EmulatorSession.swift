@@ -48,6 +48,7 @@ final class EmulatorSession: ObservableObject {
         let shared = Shared(core)
         self.shared = shared
         if let font = Bundle.main.path(forResource: "DejaVuSans", ofType: "ttf") { emu_set_font(core, font) }
+        if let roots = Bundle.main.path(forResource: "cacert", ofType: "pem") { emu_set_certificates(core, roots) }
         emu_allow_network(core, UserDefaults.standard.object(forKey: "allowNetwork") as? Bool ?? true)
         guard emu_load(core, game.url.path) else {
             state = .failed(String(cString: emu_error(core)))

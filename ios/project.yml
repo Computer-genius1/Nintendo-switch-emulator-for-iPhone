@@ -21,6 +21,8 @@ targets:
         buildPhase: resources
       - path: ../assets/DejaVuSans.ttf
         buildPhase: resources
+      - path: ../assets/cacert.pem
+        buildPhase: resources
       - path: ../THIRD_PARTY.md
         buildPhase: resources
       - path: ../core/src
@@ -28,6 +30,7 @@ targets:
       - path: ../core/include
         group: Core
         buildPhase: none
+    dependencies: [{ target: MbedTLS }]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.computer-genius1.lantern
@@ -35,7 +38,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridging.h
-        HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include $(SRCROOT)/../third_party/mbedtls/include
         OTHER_CFLAGS: -ffp-contract=off -fno-math-errno
         GCC_WARN_64_TO_32_BIT_CONVERSION: "NO"
         # The interpreter relies on optimised tail calls, so the core is optimised in every configuration.
@@ -51,7 +54,6 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiresFullScreen: true
         GCSupportsControllerUserInteraction: true
-        ITSAppUsesNonExemptEncryption: false
         NSLocalNetworkUsageDescription: Programs you run in Lantern can connect to other devices on your network, for example to transfer files or play together.
         UISupportedInterfaceOrientations: &orientations [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: *orientations
@@ -65,6 +67,17 @@ targets:
             LSHandlerRank: Default
             CFBundleTypeRole: Viewer
             LSItemContentTypes: [io.github.computer-genius1.lantern.nro]
+  MbedTLS:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ../third_party/mbedtls/library
+        group: MbedTLS
+    settings:
+      base:
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../third_party/mbedtls/include $(SRCROOT)/../third_party/mbedtls/library
+        GCC_WARN_INHIBIT_ALL_WARNINGS: "YES"
+        GCC_OPTIMIZATION_LEVEL: "3"
   LanternUITests:
     type: bundle.ui-testing
     platform: iOS

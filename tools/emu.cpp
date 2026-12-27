@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
     if (!e) return 2;
     emu_set_motion(e, mo, mo + 3);
     emu_allow_network(e, net);
+    emu_set_certificates(e, EMU_CERTIFICATES);
     emu_set_font(e, font.c_str());
     if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); emu_destroy(e); return 1; }
     EmuStatus st = EMU_RUNNING;

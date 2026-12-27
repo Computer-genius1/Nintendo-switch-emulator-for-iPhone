@@ -127,7 +127,7 @@ struct System {
     void log(const std::string& s);
     void log_once(const std::string& s) { if (seen_.insert(s).second) log(s); }
 
-    std::string sd_dir, rom_path, font_path;
+    std::string sd_dir, rom_path, font_path, certificates_path;
     Kernel kernel;
     Display display;
     u32 syncpts[192] = {}, next_syncpt = 32;   // graphics progress counters
@@ -168,5 +168,6 @@ ServiceRef make_filesystem(System& sys);
 ServiceRef make_audio_renderer_manager();
 ServiceRef make_applet_creator();
 ServiceRef make_network_service(System& sys, const std::string& name);      // null for other names
+ServiceRef make_ssl_service();
 ServiceRef make_applet_storage(std::vector<u8> data);
 std::array<u64, 2> user_id();

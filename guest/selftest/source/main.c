@@ -253,9 +253,70 @@ static void network(void) {
     CHECK("address to text", !getnameinfo((struct sockaddr*)&a, sizeof a, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST | NI_NUMERICSERV) && !strcmp(host, "127.0.0.1") && atoi(serv) == ntohs(port));
     socketExit();
 }
+enum { SECURE_TRANSFER = 100000 };
+static char authority[8192];
+static size_t authority_size;
+/// Connects and shakes hands; the result is the handshake's.
+static Result secure_connect(int port, bool trust, bool blocking, SslContext* x, SslConnection* c, int* s, u32* certificates) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(port)};
+    static u8 chain[0x4000]; u32 size = 0; Result rc = sslCreateContext(x, SslVersion_Auto);
+    if (R_SUCCEEDED(rc) && trust) rc = sslContextImportServerPki(x, authority, authority_size, SslCertificateFormat_Pem, NULL);
+    if (R_SUCCEEDED(rc)) rc = sslContextCreateConnection(x, c);
+    *s = socket(AF_INET, SOCK_STREAM, 0);
+    if (R_FAILED(rc) || connect(*s, (struct sockaddr*)&a, sizeof a)) return R_FAILED(rc) ? rc : 1;
+    sslConnectionSetOption(c, SslOptionType_DoNotCloseSocket, true);
+    if (socketSslConnectionSetSocketDescriptor(c, *s) != -1 || errno != ENOENT) return 2;
+    static const u8 alpn[] = "\x02h2\x08http/1.1";
+    sslConnectionSetHostName(c, "localhost", 9); sslConnectionSetOption(c, SslOptionType_GetServerCertChain, true);
+    sslConnectionSetOption(c, SslOptionType_EnableAlpn, true); sslConnectionSetNextAlpnProto(c, alpn, sizeof alpn - 1);
+    sslConnectionSetVerifyOption(c, SslVerifyOption_PeerCa | SslVerifyOption_HostName | SslVerifyOption_DateCheck);
+    sslConnectionSetIoMode(c, blocking ? SslIoMode_Blocking : SslIoMode_NonBlocking);
+    for (int i = 0; i < 5000; i++) {
+        rc = sslConnectionDoHandshake(c, &size, certificates, chain, sizeof chain);
+        if (R_VALUE(rc) != MAKERESULT(123, 204)) break;
+        svcSleepThread(1000000);
+    }
+    void* cert; u32 cert_size;
+    if (R_SUCCEEDED(rc) && R_FAILED(sslConnectionGetServerCertDetail(chain, size, 0, &cert, &cert_size))) return 3;
+    return rc;
+}
+static void secure_close(SslContext* x, SslConnection* c, int s) { sslConnectionClose(c); sslContextClose(x); close(s); }
+static void secure(void) {
+    int port[4], s; SslContext x; SslConnection c; u32 n = 0; char proto[16] = {0}; SslAlpnProtoState state; SslCipherInfo cipher;
+    FILE* f = fopen("sdmc:/tls.txt", "r");
+    if (!f) return;                             // no server to talk to
+    bool ok = fscanf(f, "%d %d %d %d", port, port + 1, port + 2, port + 3) == 4; fclose(f);
+    f = fopen("sdmc:/ca.pem", "r"); authority_size = f ? fread(authority, 1, sizeof authority, f) : 0; if (f) fclose(f);
+    socketInitializeDefault();
+    CHECK("secure connections start", ok && authority_size && R_SUCCEEDED(sslInitialize(3)));
+    u8* d = malloc(SECURE_TRANSFER); u8* r = malloc(SECURE_TRANSFER);
+    for (int i = 0; i < SECURE_TRANSFER; i++) d[i] = (u8)(i * 11 + (i >> 8));
+    for (int v = 0; v < 2; v++) {               // 1.3 without waiting, 1.2 waiting
+        CHECK(v ? "secure connection 1.2" : "secure connection 1.3", R_SUCCEEDED(secure_connect(port[v], true, v, &x, &c, &s, &n)) && n == 1);
+        CHECK("agreed protocol", R_SUCCEEDED(sslConnectionGetNextAlpnProto(&c, &state, &n, (u8*)proto, 15)) && n == 8 && !strcmp(proto, "http/1.1") && state == SslAlpnProtoState_Negotiated);
+        CHECK("cipher details", R_SUCCEEDED(sslConnectionGetCipherInfo(&c, &cipher)) && strstr(cipher.protocol_version, v ? "1.2" : "1.3"));
+        u32 sent = 0, got = 0, peeked = 0, ev = 0; Result rc; u8 first = 0; bool same;
+        while (sent < SECURE_TRANSFER) { rc = sslConnectionWrite(&c, d + sent, SECURE_TRANSFER - sent, &n); if (R_SUCCEEDED(rc)) sent += n; else if (R_VALUE(rc) == MAKERESULT(123, 204)) svcSleepThread(1000000); else break; }
+        same = R_SUCCEEDED(sslConnectionPoll(&c, SslPollEvent_Read, &ev, 5000)) && ev == SslPollEvent_Read;
+        while (R_VALUE(rc = sslConnectionPeek(&c, &first, 1, &peeked)) == MAKERESULT(123, 204)) svcSleepThread(1000000);
+        same &= peeked == 1 && first == d[0];
+        while (got < SECURE_TRANSFER) { rc = sslConnectionRead(&c, r + got, SECURE_TRANSFER - got, &n); if (R_SUCCEEDED(rc) && n) got += n; else if (R_VALUE(rc) == MAKERESULT(123, 204)) svcSleepThread(1000000); else break; }
+        CHECK("secure transfer both ways", same && got == SECURE_TRANSFER && !memcmp(d, r, SECURE_TRANSFER));
+        while (R_VALUE(rc = sslConnectionRead(&c, r, 1, &n)) == MAKERESULT(123, 204)) svcSleepThread(1000000);
+        CHECK("secure end", R_SUCCEEDED(rc) && !n);
+        secure_close(&x, &c, s);
+    }
+    free(d); free(r);
+    CHECK("unknown authority refused", R_VALUE(secure_connect(port[0], false, true, &x, &c, &s, &n)) == MAKERESULT(123, 207) && R_FAILED(sslConnectionGetVerifyCertError(&c))); secure_close(&x, &c, s);
+    CHECK("expired certificate refused", R_VALUE(secure_connect(port[2], true, true, &x, &c, &s, &n)) == MAKERESULT(123, 207)); secure_close(&x, &c, s);
+    CHECK("wrong name refused", R_VALUE(secure_connect(port[3], true, true, &x, &c, &s, &n)) == MAKERESULT(123, 207)); secure_close(&x, &c, s);
+    u32 all = (u32)SslCaCertificateId_All, size = 0, total = 0; Result rc = sslGetCertificateBufSize(&all, 1, &size); SslBuiltInCertificateInfo* list = malloc(size + 1);
+    CHECK("trusted authorities", R_SUCCEEDED(rc) && R_SUCCEEDED(sslGetCertificates(list, size, &all, 1, &total)) && total > 50 && list[0].cert_data[0] == 0x30);
+    free(list); sslExit(); socketExit();
+}
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio(); system_services(); motion(); network();
+    threads(); files(); misc(); audio(); system_services(); motion(); network(); secure();
     say("DONE failures=%d", failures);
     return 0;
 }

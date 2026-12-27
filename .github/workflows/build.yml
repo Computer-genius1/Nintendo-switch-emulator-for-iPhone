@@ -12,8 +12,8 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build qemu-user gcc-aarch64-linux-gnu clang libclang-rt-18-dev
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
-          cmake -S . -B build/asan -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DSANITIZE=ON && ninja -C build/asan
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
+          cmake -S . -B build/asan -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSANITIZE=ON && ninja -C build/asan
       - name: Compare the CPU with QEMU
         run: tests/run_difftest.sh 300000 ${{ github.run_number }}
       - name: Guest programs
