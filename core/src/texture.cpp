@@ -1,5 +1,5 @@
 // Texture descriptors, texel decoding, filtering, and render target pixel formats.
-#include "texture.h"
+#include "blocks.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -218,7 +218,7 @@ static void bc4_values(const u8* p, bool is_signed, float out[16]) {
 }
 
 // BC7: partition tables are stored as one bit (two subsets) or two bits (three subsets) per texel.
-static const u16 bc7_p2[64] = {
+const u16 bptc_partitions[64] = {
     0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, 0xc800, 0xffec, 0xfe80, 0xe800, 0xffe8, 0xff00, 0xfff0, 0xf000,
     0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce, 0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c,
     0xaaaa, 0xf0f0, 0x5a5a, 0x33cc, 0x3c3c, 0x55aa, 0x9696, 0xa55a, 0x73ce, 0x13c8, 0x324c, 0x3bdc, 0x6996, 0xc33c, 0x9966, 0x0660,
@@ -232,7 +232,7 @@ static const u32 bc7_p3[64] = {
     0x500aa550, 0xaaaa4444, 0x66660000, 0xa5a0a5a0, 0x50a050a0, 0x69286928, 0x44aaaa44, 0x66666600,
     0xaa444444, 0x54a854a8, 0x95809580, 0x96969600, 0xa85454a8, 0x80959580, 0xaa141414, 0x96960000,
     0xaaaa1414, 0xa05050a0, 0xa0a5a5a0, 0x96000000, 0x40804080, 0xa9a8a9a8, 0xaaaaaa44, 0x2a4a5254};
-static const u8 bc7_a2[64] = {
+const u8 bptc_anchors[64] = {
     15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
     15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15};
 static const u8 bc7_a3a[64] = {
@@ -247,6 +247,7 @@ struct BitReader {
     u128 v;
     u32 get(u32 n) { u32 r = u32(v) & ((1u << n) - 1); v >>= n; return r; }
 };
+float srgb_byte(u32 v) { return srgb.to_linear[v & 255]; }
 static void bc7_block(const u8* p, bool srgb_, f4 out[16]) {
     struct Mode { u8 subsets, part, rot, sel, color, alpha, pbits, idx, idx2; };   // pbits: 1 per endpoint, 2 shared
     static const Mode modes[8] = {{3, 4, 0, 0, 4, 0, 1, 3, 0}, {2, 6, 0, 0, 6, 0, 2, 3, 0}, {3, 6, 0, 0, 5, 0, 0, 2, 0}, {2, 6, 0, 0, 7, 0, 1, 2, 0},
@@ -272,8 +273,8 @@ static void bc7_block(const u8* p, bool srgb_, f4 out[16]) {
             v <<= 8 - bits;
             e[i][c] = v | v >> bits;
         }
-    auto subset = [&](int i) { return m.subsets == 1 ? 0u : m.subsets == 2 ? u32(bc7_p2[part] >> i & 1) : bc7_p3[part] >> (2 * i) & 3; };
-    auto anchor = [&](int i) { return i == 0 || (m.subsets == 2 && i == bc7_a2[part]) || (m.subsets == 3 && (i == bc7_a3a[part] || i == bc7_a3b[part])); };
+    auto subset = [&](int i) { return m.subsets == 1 ? 0u : m.subsets == 2 ? u32(bptc_partitions[part] >> i & 1) : bc7_p3[part] >> (2 * i) & 3; };
+    auto anchor = [&](int i) { return i == 0 || (m.subsets == 2 && i == bptc_anchors[part]) || (m.subsets == 3 && (i == bc7_a3a[part] || i == bc7_a3b[part])); };
     u8 i1[16], i2[16];
     for (int i = 0; i < 16; i++) i1[i] = u8(b.get(m.idx - u32(anchor(i))));
     if (m.idx2) for (int i = 0; i < 16; i++) i2[i] = u8(b.get(m.idx2 - u32(i == 0)));
@@ -288,25 +289,53 @@ static void bc7_block(const u8* p, bool srgb_, f4 out[16]) {
     }
 }
 
-struct DecodedBlock { const u8* src = nullptr; u32 epoch = 0, format = 0; f4 px[16]; };
+/// Which ASTC block size a format has; zero for other formats.
+static std::pair<u32, u32> astc_size(u32 f) {
+    static const u8 square[] = {4, 5, 6, 0, 8, 10, 12}, wide[][2] = {{5, 4}, {6, 5}, {8, 6}, {10, 8}, {12, 10}, {8, 5}, {10, 5}, {10, 6}};
+    if (f >= 0x40 && f <= 0x46) return {square[f - 0x40], square[f - 0x40]};
+    if (f >= 0x50 && f <= 0x57) return {wide[f - 0x50][0], wide[f - 0x50][1]};
+    return {0, 0};
+}
+template <int Texels, int Count> struct BlockCache {
+    struct Entry { const u8* src = nullptr; u32 epoch = 0, format = 0; f4 px[Texels]; } entries[Count];
+    /// The entry for a block, and whether it already holds the block's texels.
+    std::pair<f4*, bool> find(const Texture& t, const u8* p) {
+        Entry& b = entries[(reinterpret_cast<uintptr_t>(p) >> 3) % Count];
+        u32 e = epoch.load(std::memory_order_relaxed), f = t.format | u32(t.srgb) << 8 | t.comp[0] << 9;
+        bool hit = b.src == p && b.epoch == e && b.format == f;
+        b.src = p; b.epoch = e; b.format = f;
+        return {b.px, hit};
+    }
+};
 static const f4* decoded_block(const Texture& t, const u8* p) {
-    static thread_local DecodedBlock cache[256];
-    DecodedBlock& b = cache[(reinterpret_cast<uintptr_t>(p) >> 3) & 255];
-    u32 e = epoch.load(std::memory_order_relaxed), f = t.format | u32(t.srgb) << 8 | t.comp[0] << 9;
-    if (b.src == p && b.epoch == e && b.format == f) return b.px;
-    b.src = p; b.epoch = e; b.format = f;
+    if (t.format >= 0x40) {
+        static thread_local std::unique_ptr<BlockCache<144, 127>> cache;      // large, and rarely needed
+        if (!cache) cache = std::make_unique<BlockCache<144, 127>>();
+        auto [px, hit] = cache->find(t, p);
+        if (!hit) astc_block(p, t.block_w, t.block_h, t.srgb, px);
+        return px;
+    }
+    static thread_local BlockCache<16, 256> cache;
+    auto [px, hit] = cache.find(t, p);
+    if (hit) return px;
     bool sn = t.comp[0] == Snorm;
     float v[16];
     switch (t.format) {
-    case 0x24: bc1_colors(p, true, b.px, t.srgb); break;
-    case 0x25: { bc1_colors(p + 8, false, b.px, t.srgb); u64 a = load<u64>(p); for (int i = 0; i < 16; i++) b.px[i][3] = float(a >> (4 * i) & 15) / 15; break; }
-    case 0x26: bc1_colors(p + 8, false, b.px, t.srgb); bc4_values(p, false, v); for (int i = 0; i < 16; i++) b.px[i][3] = v[i]; break;
-    case 0x27: bc4_values(p, sn, v); for (int i = 0; i < 16; i++) b.px[i] = f4{v[i], 0, 0, 1}; break;
-    case 0x28: { float g[16]; bc4_values(p, sn, v); bc4_values(p + 8, sn, g); for (int i = 0; i < 16; i++) b.px[i] = f4{v[i], g[i], 0, 1}; break; }
-    case 0x17: bc7_block(p, t.srgb, b.px); break;
-    default: for (auto& x : b.px) x = f4{1, 0, 1, 1};
+    case 0x24: bc1_colors(p, true, px, t.srgb); break;
+    case 0x25: { bc1_colors(p + 8, false, px, t.srgb); u64 a = load<u64>(p); for (int i = 0; i < 16; i++) px[i][3] = float(a >> (4 * i) & 15) / 15; break; }
+    case 0x26: bc1_colors(p + 8, false, px, t.srgb); bc4_values(p, false, v); for (int i = 0; i < 16; i++) px[i][3] = v[i]; break;
+    case 0x27: bc4_values(p, sn, v); for (int i = 0; i < 16; i++) px[i] = f4{v[i], 0, 0, 1}; break;
+    case 0x28: { float g[16]; bc4_values(p, sn, v); bc4_values(p + 8, sn, g); for (int i = 0; i < 16; i++) px[i] = f4{v[i], g[i], 0, 1}; break; }
+    case 0x06: etc2_block(p, Etc::Rgb, t.srgb, false, px); break;
+    case 0x0a: etc2_block(p, Etc::RgbPunch, t.srgb, false, px); break;
+    case 0x0b: etc2_block(p, Etc::Rgba, t.srgb, false, px); break;
+    case 0x19: etc2_block(p, Etc::R11, false, sn, px); break;
+    case 0x1a: etc2_block(p, Etc::Rg11, false, sn, px); break;
+    case 0x10: case 0x11: bc6h_block(p, t.format == 0x10, px); break;
+    case 0x17: bc7_block(p, t.srgb, px); break;
+    default: std::fill_n(px, 16, f4{1, 0, 1, 1});
     }
-    return b.px;
+    return px;
 }
 
 // ---- Texels ----
@@ -358,7 +387,7 @@ f4 Texture::texel(u32 level, u32 x, u32 y, u32 z) const {
     u32 raw[4] = {0, 0, 0, integer ? 1u : 0x3f800000u};
     if (block_w > 1) {
         const f4* b = decoded_block(*this, texel_ptr(level, x / block_w, y / block_h, z));
-        std::memcpy(raw, &b[(y % 4) * 4 + x % 4], 16);
+        std::memcpy(raw, &b[(y % block_h) * block_w + x % block_w], 16);
     } else {
         raw_channels(*this, texel_ptr(level, x, y, z), raw);
         if (srgb) for (int i = 0; i < 3; i++) raw[i] = std::bit_cast<u32>(srgb_to_linear(std::bit_cast<float>(raw[i])));
@@ -406,9 +435,10 @@ static std::unique_ptr<Texture> decode_tic(const std::array<u32, 8>& w) {
     t->base_layer = (w[4] >> 16 & 7) | (w[2] >> 16 & 31) << 3 | (w[2] >> 29 & 7) << 8;
 
     static const struct { u8 fmt, bytes; } blocks[] = {{0x24, 8}, {0x25, 16}, {0x26, 16}, {0x27, 8}, {0x28, 16}, {0x17, 16}, {0x10, 16}, {0x11, 16},
-                                                       {0x06, 8}, {0x0a, 8}, {0x0b, 16}, {0x19, 8}, {0x1a, 16}, {0x40, 16}};
+                                                       {0x06, 8}, {0x0a, 8}, {0x0b, 16}, {0x19, 8}, {0x1a, 16}};
     t->bpp = channels(t->format).bytes;
     for (auto& b : blocks) if (b.fmt == t->format) { t->bpp = b.bytes; t->block_w = t->block_h = 4; }
+    if (auto [bw, bh] = astc_size(t->format); bw) { t->bpp = 16; t->block_w = bw; t->block_h = bh; }
     switch (t->format) {
     case 0x29: case 0x2a: case 0x2b: case 0x2f: case 0x20: t->bpp = 4; t->integer = false; break;
     case 0x05: case 0x30: t->bpp = 8; t->integer = false; break;

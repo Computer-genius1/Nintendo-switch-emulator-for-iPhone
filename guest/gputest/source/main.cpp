@@ -272,7 +272,26 @@ static void test_textures() {
     static const u8 bc1[8] = {0x00, 0xf8, 0x1f, 0x00, 0xe4, 0xe4, 0xe4, 0xe4};
     GLuint bc; glGenTextures(1, &bc); glBindTexture(GL_TEXTURE_2D, bc); glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F1, 4, 4, 0, 8, bc1); param(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     GLuint pb = program(quad_vs, "uniform sampler2D t; out vec4 o; void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy) / 16, 0); }"); target(); quad(pb, -1, -1, 1, 1); read();
-    check("compressed texture", want(3, 3, 1, 0, 0, 1) && want(20, 3, 0, 0, 1, 1) && want(40, 3, 2 / 3.f, 0, 1 / 3.f, 1) && want(60, 3, 1 / 3.f, 0, 2 / 3.f, 1)); glDeleteTextures(1, &bc); glDeleteProgram(pb);
+    check("compressed texture", want(3, 3, 1, 0, 0, 1) && want(20, 3, 0, 0, 1, 1) && want(40, 3, 2 / 3.f, 0, 1 / 3.f, 1) && want(60, 3, 1 / 3.f, 0, 2 / 3.f, 1)); glDeleteTextures(1, &bc);
+
+    // Expected texels come from independent decoders.
+    struct { const char* name; GLenum format; int w, h, bytes; u8 data[16]; int x[2], y[2]; float want[2][4]; } blocks[] = {
+        {"ETC2 texture", 0x9274, 4, 4, 8, {0xf8, 0xc2, 0xbe, 0xcf, 0x93, 0x1a, 0xed, 0x15}, {2, 0}, {1, 3}, {{0.87059f, 0.64706f, 0.61176f, 1}, {0.94902f, 0.78824f, 0.62745f, 1}}},
+        {"ETC2 texture with alpha", 0x9278, 4, 4, 16, {0xf5, 0xd3, 0xef, 0x2d, 0x05, 0x9d, 0x9f, 0x3c, 0x36, 0xec, 0x6d, 0x2e, 0xc7, 0x52, 0x20, 0xcd}, {2, 0}, {1, 3}, {{0.07843f, 0.75686f, 0.27059f, 1}, {0.25882f, 1, 0.48627f, 0.6549f}}},
+        {"EAC two-channel texture", 0x9272, 4, 4, 16, {0x07, 0x29, 0x0b, 0x55, 0x3b, 0x68, 0xe1, 0x6e, 0xe2, 0xc9, 0x08, 0x9f, 0x1a, 0x1b, 0xa3, 0x7a}, {2, 0}, {1, 3}, {{0, 1, 0, 1}, {0.06058f, 0.65071f, 0, 1}}},
+        {"BC6H texture", 0x8E8F, 4, 4, 16, {0xfd, 0xc4, 0x5e, 0x8b, 0xf6, 0x58, 0x20, 0x56, 0x04, 0xab, 0xac, 0x7a, 0xe3, 0xfb, 0x34, 0x6f}, {2, 0}, {1, 3}, {{0.23132f, 0.22571f, 0.29028f, 1}, {0.05411f, 0.41333f, 0.34326f, 1}}},
+        {"ASTC 8x5 texture", 0x93B5, 8, 5, 16, {0x06, 0x80, 0x91, 0x29, 0xc8, 0xb8, 0x65, 0xf0, 0x00, 0xff, 0x01, 0x00, 0xff, 0x00, 0xff, 0x00}, {1, 6}, {2, 2}, {{200 / 255.f, 100 / 255.f, 50 / 255.f, 128 / 255.f}, {20 / 255.f, 220 / 255.f, 120 / 255.f, 1}}},
+    };
+    for (auto& b : blocks) {       // three blocks wide and two high, so block addressing counts too
+        std::vector<u8> d;
+        for (int i = 0; i < 6; i++) d.insert(d.end(), b.data, b.data + b.bytes);
+        glGenTextures(1, &bc); glBindTexture(GL_TEXTURE_2D, bc); glCompressedTexImage2D(GL_TEXTURE_2D, 0, b.format, b.w * 3, b.h * 2, 0, GLsizei(d.size()), d.data()); param(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLuint p1 = program(quad_vs, "uniform sampler2D t; out vec4 o; void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }"); target(); quad(p1, -1, -1, 1, 1); read();
+        bool ok = true;
+        for (int i = 0; i < 2; i++) { auto& w = b.want[i]; ok &= want(b.x[i], b.y[i], w[0], w[1], w[2], w[3]) && want(b.x[i] + 2 * b.w, b.y[i] + b.h, w[0], w[1], w[2], w[3]); }
+        check(b.name, ok); glDeleteTextures(1, &bc); glDeleteProgram(p1);
+    }
+    glDeleteProgram(pb);
 }
 static void test_framebuffers() {
     GLuint p = program(quad_vs, "uniform vec4 c = vec4(1); out vec4 o; void main() { o = c; }");
