@@ -98,6 +98,11 @@ final class Library: ObservableObject {
                 } else {
                     try fm.moveItem(at: temporary, to: target)
                 }
+                // iOS leaves its own copy of files opened from other apps in the Inbox.
+                let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+                if url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == inbox.standardizedFileURL.resolvingSymlinksInPath().path {
+                    try? fm.removeItem(at: url)
+                }
                 return target
             }
         }

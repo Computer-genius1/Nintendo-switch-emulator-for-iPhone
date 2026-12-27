@@ -16,10 +16,20 @@ final class PlayTests: XCTestCase {
         return app
     }
     /// Asks tests/serve_open_requests.sh to open the file through iOS, and accepts the system's prompt if there is one.
-    private func openFromSystem(_ file: URL) throws {
+    /// The simulator can take minutes over the first file, so this waits until `expected` shows up.
+    private func openFromSystem(_ file: URL, until expected: XCUIElement) throws -> Bool {
         try file.path.write(toFile: "/tmp/lantern-open-request", atomically: true, encoding: .utf8)
         let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if prompt.waitForExistence(timeout: 5) { prompt.tap() }
+        let start = Date()
+        while Date().timeIntervalSince(start) < 240 {
+            if prompt.exists { prompt.tap() }
+            if expected.waitForExistence(timeout: 2) {
+                print("FRAMES file opened after \(Int(Date().timeIntervalSince(start))) s")
+                return true
+            }
+        }
+        keep("open-failed")
+        return false
     }
     private func frames(_ screen: XCUIElement) -> Int { Int(screen.value as? String ?? "") ?? 0 }
 
@@ -59,9 +69,8 @@ final class PlayTests: XCTestCase {
         try FileManager.default.copyItem(at: demo, to: file)
         let app = launch()
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
-        try openFromSystem(file)
         let screen = app.descendants(matching: .any)["screen"]
-        if !screen.waitForExistence(timeout: 90) {
+        if try !openFromSystem(file, until: screen) {
             print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
             return XCTFail("the game did not start")
         }
@@ -75,8 +84,7 @@ final class PlayTests: XCTestCase {
         // A packaged commercial game gets an explanation. Only the file signature matters here.
         let packaged = FileManager.default.temporaryDirectory.appendingPathComponent("packaged.nro")
         try (Data("PFS0".utf8) + Data(count: 1000)).write(to: packaged)
-        try openFromSystem(packaged)
-        XCTAssertTrue(app.alerts["Commercial games aren't supported"].waitForExistence(timeout: 10))
+        XCTAssertTrue(try openFromSystem(packaged, until: app.alerts["Commercial games aren't supported"]))
         keep("4-unsupported")
     }
 
@@ -88,9 +96,8 @@ final class PlayTests: XCTestCase {
         try FileManager.default.copyItem(at: program, to: file)
         let app = launch()
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
-        try openFromSystem(file)
         let prompt = app.alerts["Title"]
-        guard prompt.waitForExistence(timeout: 120) else {
+        guard try openFromSystem(file, until: prompt) else {
             print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
             return XCTFail("the program did not ask for text")
         }
