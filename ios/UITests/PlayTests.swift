@@ -32,6 +32,9 @@ final class PlayTests: XCTestCase {
         screen.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 1.5)
         keep("3-landscape")
         XCTAssertTrue(app.buttons["A"].exists)
+        for name in ["A", "B", "X", "Y", "Up", "Down", "Left", "Right", "L", "ZL", "R", "ZR", "Minus", "Plus"] {
+            print("LAYOUT \(name) \(app.buttons[name].frame) in \(app.frame)")
+        }
         let second = frames(screen)
         XCTAssertGreaterThan(first, 10, "no frames were drawn")
         XCTAssertGreaterThan(second, first + 20, "the picture stopped updating")
@@ -52,7 +55,10 @@ final class PlayTests: XCTestCase {
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
         app.open(file)
         let screen = app.descendants(matching: .any)["screen"]
-        XCTAssertTrue(screen.waitForExistence(timeout: 30))
+        if !screen.waitForExistence(timeout: 30) {
+            print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
+            return XCTFail("the game did not start")
+        }
         sleep(3)
         XCTAssertGreaterThan(frames(screen), 10)
         app.buttons["Pause"].tap()
