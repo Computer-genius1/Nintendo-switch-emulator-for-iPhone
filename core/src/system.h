@@ -15,6 +15,11 @@ struct InputState {
     struct { u32 id, x, y; } touch[16] = {};   // 1280x720 screen space
 };
 
+/// Movement of the console, held in landscape: x to the right, y up the screen, z out of the screen.
+struct MotionState { float accel[3] = {0, 0, -1}, gyro[3] = {}; };   // in g and turns per second
+/// One of the two rumble motors, as the program last set it.
+struct Vibration { float low = 0, low_hz = 160, high = 0, high_hz = 320; };
+
 struct Frame { u32 width = 0, height = 0; std::vector<u32> rgba; u64 serial = 0; };
 
 // ---- IPC ----
@@ -139,6 +144,9 @@ struct System {
     // Shared with the host front end; guarded by host_lock.
     std::mutex host_lock;
     InputState input;
+    MotionState motion;                    // guarded by host_lock
+    Vibration vibration[2];                // guarded by host_lock
+    bool motion_wanted = false;            // guarded by host_lock
     Frame frame;
     std::deque<s16> pcm;
     std::weak_ptr<TextRequest> text;
@@ -150,6 +158,8 @@ private:
     void update_audio(u64 now);
     std::set<std::string> seen_;
     u64 next_vsync_ = 0, next_time_ = 0, input_samples_ = 0;
+    u64 motion_time_ = 0;
+    float angle_[3] = {}, direction_[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 };
 
 ServiceRef make_filesystem(System& sys);

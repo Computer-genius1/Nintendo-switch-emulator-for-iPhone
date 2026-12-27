@@ -48,6 +48,23 @@ void emu_set_input(Emulator* e, const EmuInput* in) {
     std::lock_guard lock(e->sys.host_lock);
     e->sys.input = s;
 }
+bool emu_wants_motion(Emulator* e) { std::lock_guard lock(e->sys.host_lock); return e->sys.motion_wanted; }
+void emu_set_motion(Emulator* e, const float accel[3], const float turns[3]) {
+    MotionState m;
+    for (int i = 0; i < 3; i++) {
+        if (std::isfinite(accel[i])) m.accel[i] = std::clamp(accel[i], -8.f, 8.f);
+        if (std::isfinite(turns[i])) m.gyro[i] = std::clamp(turns[i], -6.f, 6.f);
+    }
+    std::lock_guard lock(e->sys.host_lock);
+    e->sys.motion = m;
+}
+void emu_get_rumble(Emulator* e, float* low, float* high) {
+    std::lock_guard lock(e->sys.host_lock);
+    auto& v = e->sys.vibration;
+    auto level = [](float a, float b) { a = a > b ? a : b; return a > 0 ? std::min(a, 1.f) : 0.f; };   // NaN counts as off
+    *low = level(v[0].low, v[1].low);
+    *high = level(v[0].high, v[1].high);
+}
 bool emu_copy_frame(Emulator* e, uint32_t* out, size_t cap, uint32_t* w, uint32_t* h, uint64_t* serial) {
     std::lock_guard lock(e->sys.host_lock);
     const Frame& f = e->sys.frame;

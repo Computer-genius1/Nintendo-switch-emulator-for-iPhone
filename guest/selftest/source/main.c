@@ -162,9 +162,27 @@ static void system_services(void) {
     CHECK("keyboard text check", text_checks == 2);
     swkbdClose(&k);
 }
+static void motion(void) {
+    HidSixAxisSensorHandle six; HidSixAxisSensorState a = {0}, b = {0};
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    hidGetSixAxisSensorHandles(&six, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    CHECK("motion sensor starts", R_SUCCEEDED(hidStartSixAxisSensor(six)));
+    svcSleepThread(50000000);
+    hidGetSixAxisSensorStates(six, &a, 1);
+    svcSleepThread(1000000000);
+    hidGetSixAxisSensorStates(six, &b, 1);
+    CHECK("motion readings", (b.attributes & 1) && b.acceleration.z == -1 && b.angular_velocity.z == 0.25f && b.sampling_number > a.sampling_number);
+    // A quarter turn a second about z: the angle between the old and new x axis must match the reported angle.
+    float turned = b.angle.z - a.angle.z, dot = 0;
+    for (int i = 0; i < 3; i++) dot += a.direction.direction[0][i] * b.direction.direction[0][i];
+    CHECK("orientation follows the rotation", turned > 0.2f && turned < 0.4f && fabsf(dot - cosf(turned * 6.2831853f)) < 0.01f);
+    HidVibrationDeviceHandle vib[2]; HidVibrationValue v[2] = {{0.5f, 160, 0.25f, 320}, {0.125f, 160, 0.75f, 320}}, got = {0};
+    CHECK("rumble", R_SUCCEEDED(hidInitializeVibrationDevices(vib, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld)) && R_SUCCEEDED(hidSendVibrationValues(vib, v, 2)) && R_SUCCEEDED(hidGetActualVibrationValue(vib[1], &got)) && got.amp_high == 0.75f);
+    svcSleepThread(100000000);
+}
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio(); system_services();
+    threads(); files(); misc(); audio(); system_services(); motion();
     say("DONE failures=%d", failures);
     return 0;
 }

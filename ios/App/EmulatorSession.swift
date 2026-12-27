@@ -32,6 +32,8 @@ final class EmulatorSession: ObservableObject {
     private let condition = NSCondition()
     private var paused = false, stopping = false
     private let audio = AVAudioEngine()
+    private let motion = MotionInput()
+    private let rumble = Rumble()
     private var observers: [NSObjectProtocol] = []
 
     init(game: Game) {
@@ -52,7 +54,7 @@ final class EmulatorSession: ObservableObject {
         }
         startAudio(shared)
         let thread = Thread { [weak self, condition] in
-            var asked: UInt32 = 0
+            var asked: UInt32 = 0, usesMotion = false, low: Float = 0, high: Float = 0
             let request = UnsafeMutablePointer<EmuTextRequest>.allocate(capacity: 1)
             defer { request.deallocate() }
             while true {
@@ -68,6 +70,17 @@ final class EmulatorSession: ObservableObject {
                     let question = emu_text_request(shared.core, request) == 0 ? nil : TextQuestion(request)
                     // A program may ask again at once; let the last question leave the screen first.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.question = question }
+                }
+                if !usesMotion, emu_wants_motion(shared.core) {
+                    usesMotion = true
+                    Task { @MainActor in self?.startMotion() }
+                }
+                var newLow: Float = 0, newHigh: Float = 0
+                emu_get_rumble(shared.core, &newLow, &newHigh)
+                if status != EMU_RUNNING { (newLow, newHigh) = (0, 0) }
+                if newLow != low || newHigh != high {
+                    (low, high) = (newLow, newHigh)
+                    Task { @MainActor in self?.setRumble() }
                 }
                 if status == EMU_RUNNING { continue }
                 let result: State = status == EMU_CRASHED ? .failed(String(cString: emu_error(shared.core))) : .finished
@@ -91,6 +104,23 @@ final class EmulatorSession: ObservableObject {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         audio.stop()
+        let feedback = (motion, rumble)
+        Task { @MainActor in
+            feedback.0.stop()
+            feedback.1.stop()
+        }
+    }
+
+    @MainActor private func startMotion() {
+        guard let shared, !stopping else { return }
+        motion.start { acceleration, turns in emu_set_motion(shared.core, acceleration, turns) }
+    }
+    /// Plays the rumble the program wants right now, or none while it isn't running.
+    @MainActor private func setRumble() {
+        guard let shared, !paused, !stopping, state == .running else { return rumble.stop() }
+        var low: Float = 0, high: Float = 0
+        emu_get_rumble(shared.core, &low, &high)
+        rumble.set(low: low, high: high)
     }
 
     func setPaused(_ value: Bool) {
@@ -100,6 +130,7 @@ final class EmulatorSession: ObservableObject {
         condition.unlock()
         guard state == .running, shared != nil else { return }
         if value { audio.pause() } else { resumeAudio() }
+        Task { @MainActor in self.setRumble() }
     }
 
     func send(_ input: EmuInput) {

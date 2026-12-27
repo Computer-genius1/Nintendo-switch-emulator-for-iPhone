@@ -1,6 +1,6 @@
 // Headless runner used for testing: runs a program, feeds it scripted input and saves a frame.
 //   emu program.nro [--ms N] [--shot out.ppm] [--sd DIR] [--press MS:BUTTONS[:LEN]] [--touch MS:X,Y] [--exit-at MS] [--wav out.wav]
-//       [--text ANSWER] [--font FONT.ttf]
+//       [--text ANSWER] [--font FONT.ttf] [--motion AX,AY,AZ,GX,GY,GZ]
 #include "emulator.h"
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
     long ms = 1000, exit_at = -1;
     struct Ev { long at, len; unsigned buttons; int x, y; };
     std::vector<Ev> evs;
+    float mo[6] = {0, 0, -1, 0, 0, 0}, rumble[2] = {};
     for (int i = 2; i + 1 < argc; i += 2) {
         std::string o = argv[i]; const char* v = argv[i + 1];
         if (o == "--ms") ms = atol(v);
@@ -21,6 +22,7 @@ int main(int argc, char** argv) {
         else if (o == "--sd") sd = v;
         else if (o == "--wav") wav = v;
         else if (o == "--text") { answer = v; answers = true; }
+        else if (o == "--motion") sscanf(v, "%f,%f,%f,%f,%f,%f", mo, mo + 1, mo + 2, mo + 3, mo + 4, mo + 5);
         else if (o == "--font") font = v;
         else if (o == "--exit-at") exit_at = atol(v);
         else if (o == "--press") { Ev e{0, 100, 0, -1, 0}; sscanf(v, "%ld:%x:%ld", &e.at, &e.buttons, &e.len); evs.push_back(e); }
@@ -29,6 +31,7 @@ int main(int argc, char** argv) {
     }
     Emulator* e = emu_create(sd.c_str(), 512ull << 20, [](void*, const char* s) { fprintf(stderr, "[log] %s\n", s); }, nullptr);
     if (!e) return 2;
+    emu_set_motion(e, mo, mo + 3);
     emu_set_font(e, font.c_str());
     if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); emu_destroy(e); return 1; }
     EmuStatus st = EMU_RUNNING;
@@ -41,6 +44,9 @@ int main(int argc, char** argv) {
         emu_set_input(e, &in);
         if (exit_at >= 0 && t >= exit_at) { emu_request_exit(e); exit_at = -1; }
         st = emu_run(e, 5);
+        float lo, hi;
+        emu_get_rumble(e, &lo, &hi);
+        if (lo != rumble[0] || hi != rumble[1]) { fprintf(stderr, "[rumble] low=%.2f high=%.2f\n", lo, hi); rumble[0] = lo; rumble[1] = hi; }
         EmuTextRequest ask;
         if (emu_text_request(e, &ask)) {
             fprintf(stderr, "[text] title=%s message=%s hint=%s text=%s max=%u\n", ask.title, ask.message, ask.hint, ask.text, ask.max_length);

@@ -199,6 +199,10 @@ ServiceRef time_service() {
 }
 
 // ---- Input ----
+void set_vibration(System& sys, u32 handle, Vibration v) {
+    std::lock_guard lock(sys.host_lock);
+    sys.vibration[handle >> 16 & 1] = v;
+}
 Result hid(IpcContext& c) {
     switch (c.command) {
     case 0: return object(c, service("hid:IAppletResource", [](IpcContext& r) -> Result {
@@ -207,14 +211,34 @@ Result hid(IpcContext& c) {
         return 0;
     }));
     case 1: case 11: case 21: case 31: case 91: case 103: case 104: case 109:    // activate a device
-    case 66: case 67: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131: case 201: case 206:
+    case 67: case 69: case 70: case 72: case 79: case 81: case 204: case 207: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131:
     case 303: case 304: case 305: case 306: case 307: case 309: case 310: return 0;
     case 101: return value<u32>(c, 0x1f);
     case 106: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
     case 108: return value<u64>(c, 1);
     case 121: return value<u64>(c, 0);
     case 200: c.push<u32>(1); c.push<u32>(c.arg<u32>() >> 16 & 1 ? 2 : 1); return 0;
-    case 202: for (int i = 0; i < 4; i++) c.push<float>(i & 1 ? (i == 1 ? 160.f : 320.f) : 0.f); return 0;
+    case 66: { std::lock_guard lock(c.sys.host_lock); c.sys.motion_wanted = true; return 0; }
+    case 68: case 205: return value<u8>(c, 1);
+    case 71: c.push<float>(0.03f); c.push<float>(0.4f); return 0;
+    case 80: return value<u32>(c, 1);
+    case 82: {
+        std::lock_guard lock(c.sys.host_lock);
+        auto& g = c.sys.motion.gyro;
+        return value<u8>(c, g[0] * g[0] + g[1] * g[1] + g[2] * g[2] < 1e-5f);
+    }
+    case 83: case 208: return value<u8>(c, 0);
+    case 201: set_vibration(c.sys, c.arg<u32>(0), c.arg<Vibration>(4)); return 0;
+    case 202: { std::lock_guard lock(c.sys.host_lock); return value(c, c.sys.vibration[c.arg<u32>() >> 16 & 1]); }
+    case 206: {
+        auto h = c.read_buf(0), v = c.read_buf(1);
+        for (size_t i = 0; (i + 1) * 4 <= h.size() && (i + 1) * sizeof(Vibration) <= v.size(); i++) {
+            u32 handle; Vibration x;
+            std::memcpy(&handle, &h[i * 4], 4); std::memcpy(&x, &v[i * sizeof x], sizeof x);
+            set_vibration(c.sys, handle, x);
+        }
+        return 0;
+    }
     case 203: return object(c, service("hid:IActiveVibrationDeviceList", [](IpcContext&) { return result_none(); }));
     }
     return unknown_command(c, "hid");

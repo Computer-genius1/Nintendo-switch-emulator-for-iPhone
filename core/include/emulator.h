@@ -39,6 +39,14 @@ void emu_request_exit(Emulator* _Nonnull e);
 /// Message for the last failed emu_load or crash. Valid until the next call.
 const char* _Nonnull emu_error(Emulator* _Nonnull e);
 
+/// True once the program has asked for motion data.
+bool emu_wants_motion(Emulator* _Nonnull e);
+/// Movement of the device held in landscape: x right, y up the screen, z out of the screen.
+/// Acceleration in g, lying face up is (0, 0, -1); rotation in full turns per second, counterclockwise.
+void emu_set_motion(Emulator* _Nonnull e, const float accel[_Nonnull 3], const float turns[_Nonnull 3]);
+/// Strength the program wants from the low and the high frequency rumble, 0..1.
+void emu_get_rumble(Emulator* _Nonnull e, float* _Nonnull low, float* _Nonnull high);
+
 void emu_set_input(Emulator* _Nonnull e, const EmuInput* _Nonnull in);
 /// Copies the newest frame as RGBA8 if it is newer than *serial. Returns false otherwise or
 /// if capacity (in pixels) is too small; width and height are always updated.

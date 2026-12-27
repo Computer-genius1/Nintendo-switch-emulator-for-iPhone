@@ -1,6 +1,7 @@
 #include "system.h"
 #include "../include/emulator.h"
 #include <algorithm>
+#include <cmath>
 #include <ctime>
 #include <random>
 
@@ -169,7 +170,8 @@ void System::update_time_mem() {
 
 void System::update_input() {
     InputState in;
-    { std::lock_guard lock(host_lock); in = input; }
+    MotionState move;
+    { std::lock_guard lock(host_lock); in = input; move = motion; }
     u8* base = hid_mem->host;
     u64 n = ++input_samples_, tail = n % 17, count = std::min<u64>(n, 16);
     auto lifo = [&](u8* p, const void* state, size_t size) {
@@ -202,4 +204,28 @@ void System::update_input() {
     dirs(in.rx, in.ry, 20);
     struct { u64 sample, buttons; s32 s[4]; u32 attr, pad; } state = {n, b, {in.lx, in.ly, in.rx, in.ry}, 0x3f, 0};
     lifo(pad + 0x28 + 0x350, &state, sizeof state);
+
+    // Motion: turn the orientation (each row is one of the console's axes) by the gyroscope's reading.
+    u64 now = kernel.now_ns(), dt = motion_time_ ? now - motion_time_ : 0;
+    motion_time_ = now;
+    constexpr int kSteps = 8;
+    float w[3];
+    for (int i = 0; i < 3; i++) { w[i] = move.gyro[i] * 6.2831853f * float(dt) * 1e-9f / kSteps; angle_[i] += move.gyro[i] * float(dt) * 1e-9f; }
+    auto& d = direction_;
+    for (int s = 0; s < kSteps; s++) {
+        float n0[3], n1[3];
+        for (int k = 0; k < 3; k++) { n0[k] = d[0][k] + w[2] * d[1][k] - w[1] * d[2][k]; n1[k] = d[1][k] - w[2] * d[0][k] + w[0] * d[2][k]; }
+        float l = std::sqrt(n0[0] * n0[0] + n0[1] * n0[1] + n0[2] * n0[2]);
+        for (float& v : n0) v /= l;
+        float p = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
+        for (int k = 0; k < 3; k++) n1[k] -= p * n0[k];
+        l = std::sqrt(n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]);
+        for (int k = 0; k < 3; k++) { d[0][k] = n0[k]; d[1][k] = n1[k] / l; }
+        for (int k = 0; k < 3; k++) d[2][k] = d[0][(k + 1) % 3] * d[1][(k + 2) % 3] - d[0][(k + 2) % 3] * d[1][(k + 1) % 3];
+    }
+    struct { u64 dt, sample; float accel[3], gyro[3], angle[3], direction[3][3]; u32 attr, pad; } six = {dt, n, {}, {}, {}, {}, 1, 0};
+    static_assert(sizeof six == 0x60);
+    std::memcpy(six.accel, move.accel, 12); std::memcpy(six.gyro, move.gyro, 12);
+    std::memcpy(six.angle, angle_, 12); std::memcpy(six.direction, d, 36);
+    lifo(pad + 0x1e60, &six, sizeof six);
 }
