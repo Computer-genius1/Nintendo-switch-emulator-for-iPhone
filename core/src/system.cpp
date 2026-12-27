@@ -1,4 +1,5 @@
 #include "system.h"
+#include "../include/emulator.h"
 #include <algorithm>
 #include <ctime>
 #include <random>
@@ -23,12 +24,12 @@ void System::load(const std::string& path) {
     std::vector<u8> d;
     {
         std::unique_ptr<FILE, int (*)(FILE*)> guard(f, fclose);
-        u8 head[0x400] = {};
-        size_t n = fread(head, 1, sizeof head, f);
-        auto is = [&](size_t off, const char* m) { return off + 4 <= n && !std::memcmp(head + off, m, 4); };
-        if (is(0, "PFS0") || is(0x100, "HEAD"))
+        EmuFileKind kind = emu_identify(path.c_str());
+        if (kind == EMU_FILE_PACKAGED_GAME)
             throw std::runtime_error("This is a packaged commercial game (NSP/XCI). They are encrypted and need GPU emulation, which this emulator does not support. It runs homebrew programs (.nro).");
-        if (!is(0x10, "NRO0")) throw std::runtime_error("This is not a homebrew program (.nro).");
+        if (kind != EMU_FILE_HOMEBREW) throw std::runtime_error("This is not a homebrew program (.nro).");
+        u8 head[0x20];
+        if (fread(head, 1, sizeof head, f) != sizeof head) throw std::runtime_error("The program is incomplete; try copying it again.");
         u32 size;
         std::memcpy(&size, head + 0x18, 4);
         if (size < 0x80 || size > 256u << 20) throw std::runtime_error("The program's header is damaged.");

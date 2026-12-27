@@ -66,6 +66,17 @@ size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
     return n / 2;
 }
 
+EmuFileKind emu_identify(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return EMU_FILE_UNREADABLE;
+    u8 head[0x104] = {};
+    size_t n = fread(head, 1, sizeof head, f);
+    fclose(f);
+    if (n >= 0x14 && !std::memcmp(head + 0x10, "NRO0", 4)) return EMU_FILE_HOMEBREW;
+    if (!std::memcmp(head, "PFS0", 4) || !std::memcmp(head + 0x100, "HEAD", 4)) return EMU_FILE_PACKAGED_GAME;
+    return EMU_FILE_UNKNOWN;
+}
+
 long emu_read_metadata(const char* path, char* title, size_t tn, char* author, size_t an, uint8_t* icon, size_t cap) {
     if (tn) title[0] = 0;
     if (an) author[0] = 0;

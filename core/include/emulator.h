@@ -46,6 +46,10 @@ bool emu_copy_frame(Emulator* _Nonnull e, uint32_t* _Nonnull rgba, size_t capaci
 /// Reads up to `frames` stereo 48 kHz 16-bit frames; returns how many were available.
 size_t emu_read_audio(Emulator* _Nonnull e, int16_t* _Nonnull samples, size_t frames);
 
+typedef enum { EMU_FILE_UNKNOWN = 0, EMU_FILE_HOMEBREW = 1, EMU_FILE_PACKAGED_GAME = 2, EMU_FILE_UNREADABLE = 3 } EmuFileKind;
+/// Looks only at the first bytes of the file.
+EmuFileKind emu_identify(const char* _Nonnull path);
+
 /// Title, author and icon (JPEG) embedded in a homebrew file. Sizes include the terminator.
 /// Returns the icon size and writes it when it fits in icon_capacity; -1 if not a homebrew file.
 long emu_read_metadata(const char* _Nonnull path, char* _Nonnull title, size_t title_size, char* _Nonnull author, size_t author_size,

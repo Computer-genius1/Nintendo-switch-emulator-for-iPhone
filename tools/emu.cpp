@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     }
     Emulator* e = emu_create(sd.c_str(), 512ull << 20, [](void*, const char* s) { fprintf(stderr, "[log] %s\n", s); }, nullptr);
     if (!e) return 2;
-    if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); return 1; }
+    if (!emu_load(e, argv[1])) { fprintf(stderr, "load failed: %s\n", emu_error(e)); emu_destroy(e); return 1; }
     EmuStatus st = EMU_RUNNING;
     std::vector<uint32_t> px(1920 * 1080);
     std::vector<int16_t> pcm;

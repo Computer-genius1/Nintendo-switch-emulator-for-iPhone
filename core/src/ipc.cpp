@@ -126,7 +126,7 @@ struct Session : KSession, std::enable_shared_from_this<Session> {
         if (is_domain) { w[h] = u32(ids.size()); h += 4; }
         w[h] = kMagicOut;
         w[h + 2] = rc;
-        std::memcpy(w + h + 4, c.out.data(), c.out.size());
+        if (!c.out.empty()) std::memcpy(w + h + 4, c.out.data(), c.out.size());
         for (size_t i = 0; i < ids.size(); i++) w[h + 4 + dw + i] = ids[i];
         sys.kernel.mem.write_block(tls, w, sizeof w);
         return 0;

@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs the prebuilt guest programs headlessly. Usage: run_guest_tests.sh path/to/emu
+E=$1; HERE=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d); trap 'rm -rf "$W"' EXIT; rc=0
+P=$HERE/../guest/prebuilt; mkdir -p "$W/a" "$W/b" "$W/outside"; echo secret > "$W/outside/secret.txt"; ln -s "$W/outside" "$W/a/link"
+"$E" "$P/selftest.nro" --sd "$W/a" --ms 30000 > "$W/self" 2>&1 & s=$!
+"$E" "$P/demo.nro" --sd "$W/b" --ms 4000 --touch 500:900,300 --press 3500:400 --shot "$W/shot.ppm" > "$W/demo" 2>&1 & d=$!
+wait $s || rc=1; wait $d || rc=1
+grep -q "DONE failures=0" "$W/self" && [ "$(grep -c PASS "$W/self")" = 29 ] || { echo "self test failed"; grep -v PASS "$W/self"; rc=1; }
+[ ! -e "$W/outside.txt" ] || { echo "guest escaped the SD folder"; rc=1; }
+# The demo draws, plays sound, and quits when PLUS is pressed.
+grep -Eq "status=finished frames=([0-9]{2,}) size=640x360 audio_frames=[0-9]{5,}" "$W/demo" || { echo "demo failed"; rc=1; }
+cat "$W/demo"; [ $rc = 0 ] && echo "guest tests passed"; exit $rc
