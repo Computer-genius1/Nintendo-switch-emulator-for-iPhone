@@ -72,6 +72,8 @@ targets:
       - UITests
       - path: ../guest/prebuilt/demo.nro
         buildPhase: resources
+      - path: ../guest/prebuilt/selftest.nro
+        buildPhase: resources
     dependencies: [{ target: Lantern }]
     settings:
       base:

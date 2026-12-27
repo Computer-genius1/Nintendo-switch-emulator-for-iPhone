@@ -79,4 +79,30 @@ final class PlayTests: XCTestCase {
         XCTAssertTrue(app.alerts["Commercial games aren't supported"].waitForExistence(timeout: 10))
         keep("4-unsupported")
     }
+
+    /// A program asks for text, turns the answer down once, then accepts it and ends.
+    func testTypingText() throws {
+        let program = try XCTUnwrap(Bundle(for: PlayTests.self).url(forResource: "selftest", withExtension: "nro"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Keyboard.nro")
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.copyItem(at: program, to: file)
+        let app = launch()
+        XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
+        try openFromSystem(file)
+        let prompt = app.alerts["Title"]
+        guard prompt.waitForExistence(timeout: 120) else {
+            print("SCREEN \(app.debugDescription.replacingOccurrences(of: "\n", with: "\nSCREEN "))")
+            return XCTFail("the program did not ask for text")
+        }
+        let field = prompt.textFields.firstMatch
+        XCTAssertEqual(field.value as? String, "before")
+        field.typeText(" and after")
+        keep("5-text")
+        prompt.buttons["OK"].tap()
+        XCTAssertTrue(prompt.staticTexts["try again"].waitForExistence(timeout: 20))
+        XCTAssertEqual(prompt.textFields.firstMatch.value as? String, "before and after")
+        keep("6-text-again")
+        prompt.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["Keyboard.nro"].waitForExistence(timeout: 30), "the program did not end")
+    }
 }
