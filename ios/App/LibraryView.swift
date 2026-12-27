@@ -102,6 +102,7 @@ struct AboutView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("swapFaceButtons") private var swapFaceButtons = false
     @AppStorage("smoothScaling") private var smoothScaling = false
+    @AppStorage("allowNetwork") private var allowNetwork = true
     @AppStorage("alwaysShowControls") private var alwaysShowControls = false
 
     private var notices: String {
@@ -122,6 +123,11 @@ struct AboutView: View {
                     Text("By default buttons match by position: the right button is A and the bottom button is B. Touch controls normally hide while a controller is connected.")
                 }
                 Section("Picture") { Toggle("Smooth scaling", isOn: $smoothScaling) }
+                Section {
+                    Toggle("Let programs use the network", isOn: $allowNetwork)
+                } header: { Text("Network") } footer: {
+                    Text("Programs can then reach the internet and devices on your Wi-Fi. Takes effect the next time a program starts.")
+                }
                 Section("Licences") { Text(notices).font(.caption2.monospaced()) }
                 Section { Text("Lantern is an independent project. It isn't affiliated with or endorsed by any console maker.").font(.footnote) }
             }

@@ -10,6 +10,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <switch.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -153,8 +161,8 @@ static void system_services(void) {
     PlFontData fonts[PlSharedFontType_Total]; s32 n = 0;
     CHECK("system font", R_SUCCEEDED(plInitialize(PlServiceType_User)) && R_SUCCEEDED(plGetSharedFont(0, fonts, PlSharedFontType_Total, &n)) && n == PlSharedFontType_Total && !memcmp(fonts[0].address, "\0\1\0\0", 4));
     plExit();
-    NifmInternetConnectionType type; u32 strength; NifmInternetConnectionStatus status;
-    CHECK("no network", R_SUCCEEDED(nifmInitialize(NifmServiceType_User)) && R_FAILED(nifmGetInternetConnectionStatus(&type, &strength, &status)));
+    NifmInternetConnectionType type; u32 strength, ip = 0; NifmInternetConnectionStatus status;
+    CHECK("network state", R_SUCCEEDED(nifmInitialize(NifmServiceType_User)) && R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &strength, &status)) == (R_SUCCEEDED(nifmGetCurrentIpAddress(&ip)) && ip));
     nifmExit();
     SwkbdConfig k; char text[64] = "";
     swkbdCreate(&k, 0); swkbdConfigMakePresetDefault(&k); swkbdConfigSetHeaderText(&k, "Title"); swkbdConfigSetInitialText(&k, "before"); swkbdConfigSetTextCheckCallback(&k, check_text);
@@ -180,9 +188,74 @@ static void motion(void) {
     CHECK("rumble", R_SUCCEEDED(hidInitializeVibrationDevices(vib, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld)) && R_SUCCEEDED(hidSendVibrationValues(vib, v, 2)) && R_SUCCEEDED(hidGetActualVibrationValue(vib[1], &got)) && got.amp_high == 0.75f);
     svcSleepThread(100000000);
 }
+enum { TRANSFER = 1 << 20 };
+static u16 port;
+static int listener;
+static bool echoed;
+static void echo_server(void* arg) {
+    struct sockaddr_in from; socklen_t n = sizeof from; char b[4];
+    int s = accept(listener, (struct sockaddr*)&from, &n);
+    // Two halves sent apart must arrive as one whole when everything is asked for.
+    bool ok = s >= 0 && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && recv(s, b, 4, MSG_WAITALL) == 4 && !memcmp(b, "ping", 4);
+    svcSleepThread(50000000);
+    ok &= send(s, "pong", 4, 0) == 4;
+    u8* d = malloc(TRANSFER);
+    ok &= recv(s, d, TRANSFER, MSG_WAITALL) == TRANSFER && send(s, d, TRANSFER, 0) == TRANSFER;
+    ok &= recv(s, b, 4, 0) == 0;                // the other side closed
+    free(d); close(s); echoed = ok;
+}
+static u64 ms_since(u64 t) { return armTicksToNs(armGetSystemTick() - t) / 1000000; }
+static void network(void) {
+    CHECK("sockets start", R_SUCCEEDED(socketInitializeDefault()));
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; socklen_t n = sizeof a; char b[8] = {0};
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK("listen", listener >= 0 && !bind(listener, (struct sockaddr*)&a, sizeof a) && !listen(listener, 4) && !getsockname(listener, (struct sockaddr*)&a, &n) && a.sin_port);
+    port = a.sin_port;
+    Thread t; threadCreate(&t, echo_server, NULL, NULL, 0x10000, 0x2c, -2); threadStart(&t);
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    CHECK("connect", !connect(s, (struct sockaddr*)&a, sizeof a) && !setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one));
+    send(s, "pi", 2, 0); svcSleepThread(30000000); send(s, "ng", 2, 0);
+    struct pollfd p = {s, POLLIN, 0};
+    CHECK("poll waits for data", poll(&p, 1, 2000) == 1 && (p.revents & POLLIN) && recv(s, b, 8, 0) == 4 && !memcmp(b, "pong", 4));
+    u64 start = armGetSystemTick();
+    CHECK("poll times out", poll(&p, 1, 60) == 0 && ms_since(start) >= 59 && ms_since(start) < 1000);
+    fd_set set; FD_ZERO(&set); FD_SET(s, &set); struct timeval tv = {0, 60000};
+    start = armGetSystemTick();
+    CHECK("select times out", select(s + 1, &set, NULL, NULL, &tv) == 0 && ms_since(start) >= 59 && ms_since(start) < 1000 && !FD_ISSET(s, &set));
+    FD_SET(s, &set);
+    CHECK("select sees a writable socket", select(s + 1, NULL, &set, NULL, NULL) == 1 && FD_ISSET(s, &set));
+    CHECK("receive timeout", !setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) && recv(s, b, 1, 0) == -1 && errno == EAGAIN);
+    tv.tv_usec = 0; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    CHECK("non-blocking receive", (fcntl(s, F_GETFL, 0) & O_NONBLOCK) && recv(s, b, 1, 0) == -1 && errno == EAGAIN);
+    fcntl(s, F_SETFL, 0);
+    u8* d = malloc(TRANSFER); u8* r = calloc(1, TRANSFER);
+    for (int i = 0; i < TRANSFER; i++) d[i] = (u8)(i * 7 + (i >> 9));
+    CHECK("large transfer both ways", send(s, d, TRANSFER, 0) == TRANSFER && recv(s, r, TRANSFER, MSG_WAITALL) == TRANSFER && !memcmp(d, r, TRANSFER));
+    free(d); free(r); close(s); threadWaitForExit(&t); threadClose(&t);
+    CHECK("server saw everything", echoed);
+    close(listener);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK("refused connection", connect(s, (struct sockaddr*)&a, sizeof a) == -1 && errno == ECONNREFUSED);
+    close(s);
+    int u1 = socket(AF_INET, SOCK_DGRAM, 0), u2 = socket(AF_INET, SOCK_DGRAM, 0); struct sockaddr_in to = a, from; to.sin_port = 0; n = sizeof to;
+    bind(u1, (struct sockaddr*)&to, sizeof to); getsockname(u1, (struct sockaddr*)&to, &n); n = sizeof from;
+    CHECK("datagrams", sendto(u2, "hello", 5, 0, (struct sockaddr*)&to, sizeof to) == 5 && recvfrom(u1, b, 8, 0, (struct sockaddr*)&from, &n) == 5 && !memcmp(b, "hello", 5) && from.sin_addr.s_addr == to.sin_addr.s_addr);
+    close(u1); close(u2);
+    struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *list = NULL;
+    CHECK("name lookup", !getaddrinfo("localhost", "8080", &hint, &list) && ((struct sockaddr_in*)list->ai_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && ((struct sockaddr_in*)list->ai_addr)->sin_port == htons(8080));
+    if (list) freeaddrinfo(list);
+    struct hostent* h = gethostbyname("localhost");
+    CHECK("older name lookup", h && *(u32*)h->h_addr_list[0] == htonl(INADDR_LOOPBACK));
+    hint.ai_flags = AI_NUMERICHOST;
+    CHECK("failed lookup", getaddrinfo("not a name", NULL, &hint, &list) == EAI_NONAME);
+    char host[64], serv[16];
+    CHECK("address to text", !getnameinfo((struct sockaddr*)&a, sizeof a, host, sizeof host, serv, sizeof serv, NI_NUMERICHOST | NI_NUMERICSERV) && !strcmp(host, "127.0.0.1") && atoi(serv) == ntohs(port));
+    socketExit();
+}
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio(); system_services(); motion();
+    threads(); files(); misc(); audio(); system_services(); motion(); network();
     say("DONE failures=%d", failures);
     return 0;
 }

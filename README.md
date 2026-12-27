@@ -15,7 +15,7 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 | On-screen keyboard, player account, system font (no Japanese, Chinese or Korean characters) | Yes |
 | Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Motion controls and rumble | Yes, but not yet tried on a real iPhone |
-| Networking | Not yet |
+| Networking | Yes, except secure (HTTPS) connections through the console's own service |
 | Commercial games (NSP, XCI) | **No**. They are encrypted and need most of the console's operating system |
 
 The app says so clearly when you add something it can't run. A small original game, *Firefly Lantern*, is built in

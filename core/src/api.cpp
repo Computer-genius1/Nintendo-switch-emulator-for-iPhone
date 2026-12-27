@@ -84,6 +84,7 @@ size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
 }
 
 void emu_set_font(Emulator* e, const char* path) { e->sys.font_path = path; }
+void emu_allow_network(Emulator* e, bool allow) { e->sys.network_allowed = allow; }
 uint32_t emu_text_request(Emulator* e, EmuTextRequest* out) {
     std::lock_guard lock(e->sys.host_lock);
     auto t = e->sys.text.lock();

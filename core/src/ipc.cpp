@@ -95,6 +95,7 @@ struct Session : KSession, std::enable_shared_from_this<Session> {
         c.command = w[h + 2];
         if (payload_end > h + 4) c.in.assign(reinterpret_cast<u8*>(w + h + 4), reinterpret_cast<u8*>(w + payload_end));
         Result r = target->handle(c);
+        if (r == kRetry) return r;
         return reply(sys, tls, c, r, is_domain);
     }
 

@@ -610,26 +610,6 @@ Result power(IpcContext& c) {
     return unknown_command(c, "psm");
 }
 
-// ---- Network state: never connected ----
-Result network(IpcContext& c) {
-    switch (c.command) {
-    case 1: return value<u64>(c, 1);
-    case 4: return object(c, service("nifm:IRequest", [](IpcContext& r) -> Result {
-        switch (r.command) {
-        case 0: return value<u32>(r, 1);                             // free
-        case 1: return make_result(110, 300);
-        case 2: for (int i = 0; i < 2; i++) r.out_copy.push_back(std::make_shared<KEvent>()); return 0;
-        case 3: case 4: case 5: case 6: case 8: case 9: case 10: case 11: return 0;
-        }
-        return unknown_command(r, "nifm:IRequest");
-    }));
-    case 5: case 12: case 15: case 18: return make_result(110, 300);
-    case 16: return 0;
-    case 17: case 20: case 21: return value<u8>(c, 0);
-    }
-    return unknown_command(c, "nifm:IGeneralService");
-}
-
 // ---- Shared font ----
 constexpr u32 kFontMemory = 0x1100000, kFontKinds = 6;
 ServiceRef shared_font(System& sys) {
@@ -684,9 +664,7 @@ ServiceRef System::open_service(const std::string& n) {
     if (n == "audout:u") return service("audout:u", audio_out);
     if (n == "acc:u0" || n == "acc:u1" || n == "acc:su") return service("acc", account);
     if (n == "psm") return service("psm", power);
-    if (n == "nifm:u" || n == "nifm:s" || n == "nifm:a") return service("nifm", [](IpcContext& c) -> Result {
-        return c.command == 4 || c.command == 5 ? object(c, service("nifm:IGeneralService", network)) : unknown_command(c, "nifm");
-    });
+    if (auto net = make_network_service(*this, n)) return net;
     if (n == "pl:u" || n == "pl:s") return shared_font(*this);
     if (n == "audren:u") return make_audio_renderer_manager();
     if (n == "fsp-srv") return make_filesystem(*this);

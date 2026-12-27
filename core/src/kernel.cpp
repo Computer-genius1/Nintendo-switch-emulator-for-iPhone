@@ -103,6 +103,7 @@ void Kernel::check_timeouts() {
         if (t->deadline > now) continue;
         switch (t->state) {
         case KThread::Sleeping: wake(*t, 0); break;
+        case KThread::WaitService: t->state = KThread::Ready; t->deadline = ~0ull; break;
         case KThread::WaitSync: case KThread::WaitCondVar: case KThread::WaitAddress: wake(*t, kres::TimedOut); break;
         default: break;
         }
@@ -373,7 +374,17 @@ void Kernel::handle_svc(int n) {
     case 0x21: {
         auto s = get_as<KSession>(u32(x[0]));
         if (!s) return ret(kres::InvalidHandle);
-        return ret(s->request(sys_, current->tls));
+        KThread& t = *current;
+        if (!t.ipc_since) t.ipc_since = std::max<u64>(now_ns(), 1);
+        Result r = s->request(sys_, t.tls);
+        if (r == kRetry) {
+            cpu.st.pc -= 4;                                  // run the same call again shortly
+            u64 waited = now_ns() - t.ipc_since;
+            return block(KThread::WaitService, std::clamp<u64>(waited / 16, 100000, 2000000));
+        }
+        t.ipc_since = t.ipc_progress = 0;
+        t.ipc_state = nullptr;
+        return ret(r);
     }
     case 0x24: x[1] = 0x51; return ret(0);
     case 0x25: { auto t = get_as<KThread>(u32(x[1])); if (!t) return ret(kres::InvalidHandle); x[1] = t->id; return ret(0); }

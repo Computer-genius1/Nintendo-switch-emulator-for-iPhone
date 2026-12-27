@@ -57,6 +57,9 @@ size_t emu_read_audio(Emulator* _Nonnull e, int16_t* _Nonnull samples, size_t fr
 /// TrueType font programs get when they ask for the system's; optional, set before emu_load.
 void emu_set_font(Emulator* _Nonnull e, const char* _Nonnull path);
 
+/// Whether programs may use the network; off unless set. Call before emu_load.
+void emu_allow_network(Emulator* _Nonnull e, bool allow);
+
 /// Text the program wants the player to type. All strings are UTF-8.
 typedef struct {
     uint32_t id;                                                // changes with every request

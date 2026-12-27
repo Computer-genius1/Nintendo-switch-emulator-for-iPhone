@@ -27,6 +27,9 @@ struct KObject {
 };
 using ObjRef = std::shared_ptr<KObject>;
 
+/// Answer of a service call that has to wait; never reaches the guest.
+constexpr Result kRetry = 0xffffffff;
+
 /// One event shared by its readable and writable handles.
 struct KEvent : KObject {
     bool set = false;
@@ -44,7 +47,7 @@ struct KSession : KObject {
 };
 
 struct KThread : KObject {
-    enum State { Created, Ready, WaitSync, WaitMutex, WaitCondVar, WaitAddress, Sleeping, Dead };
+    enum State { Created, Ready, WaitSync, WaitMutex, WaitCondVar, WaitAddress, WaitService, Sleeping, Dead };
     CpuState ctx;
     State state = Created;
     u64 id = 0, tls = 0, core_mask = 0xf;
@@ -54,6 +57,9 @@ struct KThread : KObject {
     u64 wait_key = 0, mutex_addr = 0;     // condition variable / address arbiter key and mutex
     u32 mutex_tag = 0;
     bool cancel = false;
+    // A service call that has to wait is repeated until it is done; this lasts across the repeats.
+    u64 ipc_since = 0, ipc_progress = 0;
+    std::shared_ptr<void> ipc_state;
     bool signaled() const override { return state == Dead; }
 };
 using ThreadRef = std::shared_ptr<KThread>;

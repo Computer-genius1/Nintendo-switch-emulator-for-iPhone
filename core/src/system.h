@@ -135,6 +135,8 @@ struct System {
     std::vector<std::weak_ptr<AudioRenderer>> renderers;
     std::vector<std::weak_ptr<LibraryApplet>> applets;
     std::shared_ptr<KSharedMemory> font_mem;
+    std::shared_ptr<void> sockets;
+    bool network_allowed = false;
     std::shared_ptr<KEvent> applet_event = std::make_shared<KEvent>();
     std::deque<u32> applet_messages;
     std::shared_ptr<KSharedMemory> hid_mem, time_mem;
@@ -165,5 +167,6 @@ private:
 ServiceRef make_filesystem(System& sys);
 ServiceRef make_audio_renderer_manager();
 ServiceRef make_applet_creator();
+ServiceRef make_network_service(System& sys, const std::string& name);      // null for other names
 ServiceRef make_applet_storage(std::vector<u8> data);
 std::array<u64, 2> user_id();
