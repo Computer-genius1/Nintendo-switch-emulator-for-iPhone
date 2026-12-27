@@ -81,8 +81,9 @@ final class Library: ObservableObject {
         var coordinationError: NSError?
         // Coordination makes iCloud download the file first when necessary.
         NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { url in
+            let kind = emu_identify(url.path)
             outcome = Result {
-                switch emu_identify(url.path) {
+                switch kind {
                 case EMU_FILE_HOMEBREW: break
                 case EMU_FILE_PACKAGED_GAME: throw ImportError.packagedGame
                 case EMU_FILE_UNREADABLE: throw ImportError.unreadable
@@ -98,12 +99,14 @@ final class Library: ObservableObject {
                 } else {
                     try fm.moveItem(at: temporary, to: target)
                 }
-                // iOS leaves its own copy of files opened from other apps in the Inbox.
-                let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
-                if url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == inbox.standardizedFileURL.resolvingSymlinksInPath().path {
-                    try? fm.removeItem(at: url)
-                }
                 return target
+            }
+            // iOS leaves its own copy of files opened from other apps in the Inbox. Drop it once the file is added or refused.
+            let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+            let refused = kind == EMU_FILE_PACKAGED_GAME || kind == EMU_FILE_UNKNOWN
+            if (try? outcome.get()) != nil || refused,
+               url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == inbox.standardizedFileURL.resolvingSymlinksInPath().path {
+                try? FileManager.default.removeItem(at: url)
             }
         }
         if let coordinationError { throw coordinationError }
