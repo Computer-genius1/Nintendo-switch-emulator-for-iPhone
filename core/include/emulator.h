@@ -54,6 +54,11 @@ bool emu_copy_frame(Emulator* _Nonnull e, uint32_t* _Nonnull rgba, size_t capaci
 /// Reads up to `frames` stereo 48 kHz 16-bit frames; returns how many were available.
 size_t emu_read_audio(Emulator* _Nonnull e, int16_t* _Nonnull samples, size_t frames);
 
+/// True while the program records sound.
+bool emu_wants_microphone(Emulator* _Nonnull e);
+/// Passes on what the microphone heard: mono, 48 kHz. Ignored unless the program records.
+void emu_write_microphone(Emulator* _Nonnull e, const int16_t* _Nonnull samples, size_t count);
+
 /// TrueType font programs get when they ask for the system's; optional, set before emu_load.
 void emu_set_font(Emulator* _Nonnull e, const char* _Nonnull path);
 

@@ -142,6 +142,27 @@ static void audio(void) {
     CHECK("audio plays in real time", done == 2 && ms >= 75 && ms < 500);
     audoutStopAudioOut(); audoutExit();
 }
+// The host's microphone hears a 440 Hz tone at a quarter of full strength.
+static void microphone(void) {
+    static AudioInBuffer buf[2]; AudioInBuffer* rel = NULL; u32 n = 0; bool has = false;
+    CHECK("microphone opens", R_SUCCEEDED(audinInitialize()) && audinGetSampleRate() == 48000 && audinGetChannelCount() == 2 && R_SUCCEEDED(audinStartAudioIn()));
+    for (int i = 0; i < 2; i++) {
+        buf[i] = (AudioInBuffer){.buffer = memalign(0x1000, 0x6000), .buffer_size = 0x6000, .data_size = 19200};      // a tenth of a second
+        audinAppendAudioInBuffer(&buf[i]);
+    }
+    CHECK("microphone buffer waits", R_SUCCEEDED(audinContainsAudioInBuffer(&buf[1], &has)) && has);
+    u64 t = armGetSystemTick();
+    int done = 0, rises = 0, peak = 0; bool same = true;
+    while (done < 2 && R_SUCCEEDED(audinWaitCaptureFinish(&rel, &n, 1000000000)) && n) {
+        done += n;
+        s16* s = rel->buffer;
+        if (rel == &buf[1]) for (int i = 0; i < 4800; i++) { same &= s[i * 2] == s[i * 2 + 1]; if (i && s[i * 2 - 2] < 0 && s[i * 2] >= 0) rises++; if (s[i * 2] > peak) peak = s[i * 2]; }
+    }
+    u64 ms = armTicksToNs(armGetSystemTick() - t) / 1000000;
+    CHECK("microphone records in real time", done == 2 && ms >= 180 && ms < 700);
+    CHECK("microphone hears the tone", same && peak > 7900 && peak <= 8000 && rises >= 42 && rises <= 46);
+    audinStopAudioIn(); audinExit();
+}
 // The host always gives the same answer; refuse it once to see it asked again.
 static int text_checks;
 static SwkbdTextCheckResult check_text(char* s, size_t n) {
@@ -353,7 +374,7 @@ static void opus(void) {
 }
 int main(int argc, char** argv) {
     CHECK("argv", argc == 1 && !strcmp(argv[0], "sdmc:/program.nro"));
-    threads(); files(); misc(); audio(); system_services(); motion(); network(); secure(); opus();
+    threads(); files(); misc(); audio(); microphone(); system_services(); motion(); network(); secure(); opus();
     say("DONE failures=%d", failures);
     return 0;
 }

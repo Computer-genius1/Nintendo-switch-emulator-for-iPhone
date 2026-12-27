@@ -1,7 +1,8 @@
 // Headless runner used for testing: runs a program, feeds it scripted input and saves a frame.
 //   emu program.nro [--ms N] [--shot out.ppm] [--sd DIR] [--press MS:BUTTONS[:LEN]] [--touch MS:X,Y] [--exit-at MS] [--wav out.wav]
-//       [--text ANSWER] [--font FONT.ttf] [--net 1] [--motion AX,AY,AZ,GX,GY,GZ]
+//       [--text ANSWER] [--font FONT.ttf] [--net 1] [--mic HZ] [--motion AX,AY,AZ,GX,GY,GZ]
 #include "emulator.h"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,7 @@ int main(int argc, char** argv) {
     struct Ev { long at, len; unsigned buttons; int x, y; };
     std::vector<Ev> evs;
     bool net = false;
+    double mic = 0, phase = 0;      // frequency of a tone the microphone hears
     float mo[6] = {0, 0, -1, 0, 0, 0}, rumble[2] = {};
     for (int i = 2; i + 1 < argc; i += 2) {
         std::string o = argv[i]; const char* v = argv[i + 1];
@@ -24,6 +26,7 @@ int main(int argc, char** argv) {
         else if (o == "--wav") wav = v;
         else if (o == "--text") { answer = v; answers = true; }
         else if (o == "--motion") sscanf(v, "%f,%f,%f,%f,%f,%f", mo, mo + 1, mo + 2, mo + 3, mo + 4, mo + 5);
+        else if (o == "--mic") mic = atof(v);
         else if (o == "--net") net = atoi(v);
         else if (o == "--font") font = v;
         else if (o == "--exit-at") exit_at = atol(v);
@@ -47,6 +50,11 @@ int main(int argc, char** argv) {
         for (auto& v : evs) if (t >= v.at && t < v.at + v.len) { in.buttons |= v.buttons; if (v.x >= 0) in.touches[in.touch_count++] = {0, uint32_t(v.x), uint32_t(v.y)}; }
         emu_set_input(e, &in);
         if (exit_at >= 0 && t >= exit_at) { emu_request_exit(e); exit_at = -1; }
+        if (mic > 0) {
+            int16_t tone[240];
+            for (auto& s : tone) { s = int16_t(8000 * std::sin(phase)); phase += 6.283185307 * mic / 48000; }
+            emu_write_microphone(e, tone, 240);
+        }
         st = emu_run(e, 5);
         float lo, hi;
         emu_get_rumble(e, &lo, &hi);

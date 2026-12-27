@@ -74,6 +74,14 @@ bool emu_copy_frame(Emulator* e, uint32_t* out, size_t cap, uint32_t* w, uint32_
     *serial = f.serial;
     return true;
 }
+bool emu_wants_microphone(Emulator* e) { std::lock_guard lock(e->sys.host_lock); return e->sys.microphone_wanted; }
+void emu_write_microphone(Emulator* e, const int16_t* samples, size_t count) {
+    std::lock_guard lock(e->sys.host_lock);
+    auto& q = e->sys.microphone;
+    if (!e->sys.microphone_wanted) return;
+    q.insert(q.end(), samples, samples + count);
+    if (q.size() > 9600) q.erase(q.begin(), q.end() - 9600);      // a fifth of a second behind is late enough
+}
 size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
     std::lock_guard lock(e->sys.host_lock);
     auto& q = e->sys.pcm;

@@ -119,7 +119,34 @@ u64 System::poll(u64 now) {
     return next;
 }
 
+/// Queues what an output buffer holds; keeps at most half a second for a host that stopped reading.
+void System::begin_buffer(AudioOut& a, const AudioOut::Buf& b) {
+    if (a.capture) return;
+    std::vector<s16> s(b.size / 2);
+    try { kernel.mem.read_block(b.addr, s.data(), s.size() * 2); } catch (GuestFault&) { log_once("audio buffer is not mapped"); }
+    std::lock_guard lock(host_lock);
+    for (s16 v : s) pcm.push_back(s16(std::clamp(float(v) * a.volume, -32768.f, 32767.f)));
+    while (pcm.size() > 48000) pcm.pop_front();
+}
+/// Fills an input buffer whose time is up with what the microphone heard, in both channels.
+void System::record(AudioOut& a, const AudioOut::Buf& b) {
+    std::vector<s16> s(b.size / 4 * 2);
+    {
+        std::lock_guard lock(host_lock);
+        size_t n = std::min(microphone.size(), s.size() / 2);
+        for (size_t i = 0; i < n; i++) s[i * 2] = s[i * 2 + 1] = s16(std::clamp(float(microphone[i]) * a.volume, -32768.f, 32767.f));
+        microphone.erase(microphone.begin(), microphone.begin() + long(n));
+    }
+    try { kernel.mem.write_block(b.addr, s.data(), s.size() * 2); } catch (GuestFault&) { log_once("audio buffer is not mapped"); }
+}
 void System::update_audio(u64 now) {
+    bool recording = false;
+    for (auto& w : audio) if (auto a = w.lock()) recording |= a->started && a->capture;
+    if (recording != microphone_wanted) {
+        std::lock_guard lock(host_lock);
+        microphone_wanted = recording;
+        microphone.clear();
+    }
     for (size_t i = 0; i < audio.size(); i++) {
         auto a = audio[i].lock();
         if (!a || !a->started) continue;
@@ -128,14 +155,11 @@ void System::update_audio(u64 now) {
             auto& b = a->queue.front();
             u64 length = b.size / 4 * 1000000000ull / a->rate;
             if (!a->front_end) {   // a buffer starts playing now
-                std::vector<s16> s(b.size / 2);
-                try { kernel.mem.read_block(b.addr, s.data(), s.size() * 2); } catch (GuestFault&) { log_once("audio buffer is not mapped"); }
-                std::lock_guard lock(host_lock);
-                for (s16 v : s) pcm.push_back(s16(std::clamp(float(v) * a->volume, -32768.f, 32767.f)));
-                while (pcm.size() > 48000) pcm.pop_front();   // the host stopped reading: keep half a second
+                begin_buffer(*a, b);
                 a->front_end = now + length;
             }
             if (a->front_end > now) break;
+            if (a->capture) record(*a, b);
             a->played += b.size / 4;
             a->released.push_back(b.tag);
             a->queue.pop_front();
@@ -145,11 +169,7 @@ void System::update_audio(u64 now) {
                 auto& n = a->queue.front();
                 u64 end = a->front_end + n.size / 4 * 1000000000ull / a->rate;
                 a->front_end = 0;
-                std::vector<s16> s(n.size / 2);
-                try { kernel.mem.read_block(n.addr, s.data(), s.size() * 2); } catch (GuestFault&) {}
-                std::lock_guard lock(host_lock);
-                for (s16 v : s) pcm.push_back(s16(std::clamp(float(v) * a->volume, -32768.f, 32767.f)));
-                while (pcm.size() > 48000) pcm.pop_front();
+                begin_buffer(*a, n);
                 a->front_end = std::max<u64>(end, 1);
             } else a->front_end = 0;
         }

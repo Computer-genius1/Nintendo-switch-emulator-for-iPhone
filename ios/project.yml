@@ -54,6 +54,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiresFullScreen: true
         GCSupportsControllerUserInteraction: true
+        NSMicrophoneUsageDescription: A program you are running in Lantern records sound, for example for voice chat. It hears the microphone only while it runs.
         NSLocalNetworkUsageDescription: Programs you run in Lantern can connect to other devices on your network, for example to transfer files or play together.
         UISupportedInterfaceOrientations: &orientations [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: *orientations

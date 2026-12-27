@@ -81,12 +81,13 @@ struct Display {
 private:
     void present(const Slot& slot);
 };
+/// An open audio output, or input when `capture` is set.
 struct AudioOut {
     struct Buf { u64 tag, addr, size; };
     std::deque<Buf> queue;
     std::deque<u64> released;
     std::shared_ptr<KEvent> event = std::make_shared<KEvent>();
-    bool started = false;
+    bool started = false, capture = false;
     u64 front_end = 0, played = 0;     // guest time at which the front buffer finishes
     u32 rate = 48000;
     float volume = 1.0f;
@@ -151,6 +152,8 @@ struct System {
     bool motion_wanted = false;            // guarded by host_lock
     Frame frame;
     std::deque<s16> pcm;
+    std::deque<s16> microphone;            // mono, 48 kHz
+    bool microphone_wanted = false;
     std::weak_ptr<TextRequest> text;
     u32 text_serial = 0;
 
@@ -158,6 +161,8 @@ struct System {
 private:
     void update_input();
     void update_audio(u64 now);
+    void begin_buffer(AudioOut& a, const AudioOut::Buf& b);
+    void record(AudioOut& a, const AudioOut::Buf& b);
     std::set<std::string> seen_;
     u64 next_vsync_ = 0, next_time_ = 0, input_samples_ = 0;
     u64 motion_time_ = 0;

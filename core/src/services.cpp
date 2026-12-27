@@ -488,13 +488,18 @@ struct NvDriver : Service {
 };
 
 // ---- Audio ----
-ServiceRef open_audio_out(System& sys, u32 rate) {
+/// Audio inputs and outputs take the same commands, two of them under other numbers.
+ServiceRef open_audio(System& sys, u32 rate, bool capture) {
     auto a = std::make_shared<AudioOut>();
     a->rate = rate;
+    a->capture = capture;
     std::erase_if(sys.audio, [](auto& w) { return w.expired(); });
     sys.audio.push_back(a);
-    return service("audout:IAudioOut", [a](IpcContext& c) -> Result {
-        switch (c.command) {
+    const char* name = capture ? "audin:IAudioIn" : "audout:IAudioOut";
+    return service(name, [a, name](IpcContext& c) -> Result {
+        static const u8 input[] = {0, 1, 2, 3, 4, 5, 6, 3, 7, 8, 7, 9, 12, 13, 11};      // the output's number for each of the input's
+        u32 command = !a->capture ? c.command : c.command < std::size(input) ? input[c.command] : ~0u;
+        switch (command) {
         case 0: return value<u32>(c, !a->started);
         case 1: a->started = true; a->front_end = 0; return 0;
         case 2: a->started = false; return 0;
@@ -524,7 +529,7 @@ ServiceRef open_audio_out(System& sys, u32 rate) {
         case 12: a->volume = c.arg<float>(); return 0;
         case 13: return value<float>(c, a->volume);
         }
-        return unknown_command(c, "audout:IAudioOut");
+        return unknown_command(c, name);
     });
 }
 Result audio_out(IpcContext& c) {
@@ -537,10 +542,24 @@ Result audio_out(IpcContext& c) {
         if (ch && ch != 2) return make_result(153, 4);
         c.write_buf(0, dev, sizeof dev);
         c.push<u32>(48000); c.push<u32>(2); c.push<u32>(2); c.push<u32>(1);   // 16-bit PCM, stopped
-        return object(c, open_audio_out(c.sys, 48000));
+        return object(c, open_audio(c.sys, 48000, false));
     }
     }
     return unknown_command(c, "audout:u");
+}
+Result audio_in(IpcContext& c) {
+    char dev[0x100] = "BuiltInHeadset";
+    switch (c.command) {
+    case 0: case 2: case 4: c.write_buf(0, dev, sizeof dev); return value<u32>(c, 1);
+    case 1: case 3: {
+        u32 rate = c.arg<u32>(0);
+        if (rate && rate != 48000) return make_result(153, 3);
+        c.write_buf(0, dev, sizeof dev);
+        c.push<u32>(48000); c.push<u32>(2); c.push<u32>(2); c.push<u32>(1);   // 16-bit PCM, stopped
+        return object(c, open_audio(c.sys, 48000, true));
+    }
+    }
+    return unknown_command(c, "audin:u");
 }
 
 // ---- Account ----
@@ -662,6 +681,7 @@ ServiceRef System::open_service(const std::string& n) {
     });
     if (n == "nvdrv" || n == "nvdrv:a" || n == "nvdrv:s" || n == "nvdrv:t") return std::make_shared<NvDriver>();
     if (n == "audout:u") return service("audout:u", audio_out);
+    if (n == "audin:u") return service("audin:u", audio_in);
     if (n == "acc:u0" || n == "acc:u1" || n == "acc:su") return service("acc", account);
     if (n == "psm") return service("psm", power);
     if (auto net = make_network_service(*this, n)) return net;

@@ -34,6 +34,7 @@ final class EmulatorSession: ObservableObject {
     private let audio = AVAudioEngine()
     private let motion = MotionInput()
     private let rumble = Rumble()
+    private var usesMicrophone = false, listening = false      // main thread
     private var observers: [NSObjectProtocol] = []
 
     init(game: Game) {
@@ -56,7 +57,7 @@ final class EmulatorSession: ObservableObject {
         }
         startAudio(shared)
         let thread = Thread { [weak self, condition] in
-            var asked: UInt32 = 0, usesMotion = false, low: Float = 0, high: Float = 0
+            var asked: UInt32 = 0, usesMotion = false, records = false, low: Float = 0, high: Float = 0
             let request = UnsafeMutablePointer<EmuTextRequest>.allocate(capacity: 1)
             defer { request.deallocate() }
             while true {
@@ -76,6 +77,11 @@ final class EmulatorSession: ObservableObject {
                 if !usesMotion, emu_wants_motion(shared.core) {
                     usesMotion = true
                     Task { @MainActor in self?.startMotion() }
+                }
+                if emu_wants_microphone(shared.core) != records {
+                    records.toggle()
+                    let wanted = records
+                    DispatchQueue.main.async { self?.setMicrophone(wanted) }
                 }
                 var newLow: Float = 0, newHigh: Float = 0
                 emu_get_rumble(shared.core, &newLow, &newHigh)
@@ -105,6 +111,7 @@ final class EmulatorSession: ObservableObject {
         condition.unlock()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        stopListening()
         audio.stop()
         let feedback = (motion, rumble)
         Task { @MainActor in
@@ -177,7 +184,10 @@ final class EmulatorSession: ObservableObject {
         resumeAudio()
         let center = NotificationCenter.default
         observers = [
-            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: audio, queue: .main) { [weak self] _ in self?.resumeAudio() },
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: audio, queue: .main) { [weak self] _ in
+                self?.stopListening()      // the microphone may now deliver another format
+                self?.resumeAudio()
+            },
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
                 if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.ended.rawValue { self?.resumeAudio() }
             },
@@ -187,10 +197,61 @@ final class EmulatorSession: ObservableObject {
     private func resumeAudio() {
         guard !paused, !stopping else { return }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.ambient)
+        if usesMicrophone {
+            try? session.setCategory(.playAndRecord, options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
+        } else {
+            try? session.setCategory(.ambient)
+        }
         try? session.setPreferredIOBufferDuration(0.01)
         try? session.setActive(true)
+        if usesMicrophone { listen() }
         try? audio.start()
+    }
+
+    /// Follows the program: asks for permission when it first records, and lets go of the microphone when it stops.
+    private func setMicrophone(_ wanted: Bool) {
+        guard wanted else {
+            guard usesMicrophone else { return }
+            usesMicrophone = false
+            audio.stop()
+            stopListening()
+            return resumeAudio()
+        }
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            DispatchQueue.main.async {
+                // Without permission the program hears silence. It may also have stopped recording by now.
+                guard let self, granted, !self.stopping, let shared = self.shared, emu_wants_microphone(shared.core) else { return }
+                self.usesMicrophone = true
+                self.audio.stop()
+                self.resumeAudio()
+            }
+        }
+    }
+
+    private func listen() {
+        guard !listening, let shared else { return }
+        let input = audio.inputNode, native = input.outputFormat(forBus: 0)
+        guard native.sampleRate > 0, native.channelCount > 0,
+              let wanted = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: native, to: wanted) else { return }
+        listening = true
+        input.installTap(onBus: 0, bufferSize: 1024, format: native) { heard, _ in
+            let room = AVAudioFrameCount(Double(heard.frameLength) * 48000 / native.sampleRate) + 64
+            guard let converted = AVAudioPCMBuffer(pcmFormat: wanted, frameCapacity: room) else { return }
+            var given = false
+            converter.convert(to: converted, error: nil) { _, status in
+                status.pointee = given ? .noDataNow : .haveData
+                defer { given = true }
+                return given ? nil : heard
+            }
+            if let samples = converted.int16ChannelData?[0] { emu_write_microphone(shared.core, samples, Int(converted.frameLength)) }
+        }
+    }
+
+    private func stopListening() {
+        guard listening else { return }
+        listening = false
+        audio.inputNode.removeTap(onBus: 0)
     }
 
     private final class Scratch {
