@@ -8,6 +8,7 @@ struct PlayerView: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("smoothScaling") private var smooth = false
     @AppStorage("swapFaceButtons") private var swapFaceButtons = false
+    @AppStorage("alwaysShowControls") private var alwaysShowControls = false
     @State private var showingMenu = false
 
     init(game: Game) {
@@ -18,7 +19,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            PlayerSurface(session: session, smooth: smooth, swapFaceButtons: swapFaceButtons).ignoresSafeArea()
+            PlayerSurface(session: session, smooth: smooth, swapFaceButtons: swapFaceButtons, alwaysShowControls: alwaysShowControls).ignoresSafeArea()
             Button { showingMenu = true } label: {
                 Image(systemName: "pause.fill").font(.footnote).padding(10).background(.ultraThinMaterial, in: Circle())
             }
@@ -63,11 +64,13 @@ private struct PlayerSurface: UIViewRepresentable {
     let session: EmulatorSession
     let smooth: Bool
     let swapFaceButtons: Bool
+    let alwaysShowControls: Bool
 
     func makeUIView(context: Context) -> PlayerContainer { PlayerContainer(session: session) }
     func updateUIView(_ view: PlayerContainer, context: Context) {
         view.screen.smooth = smooth
         view.swapFaceButtons = swapFaceButtons
+        view.alwaysShowControls = alwaysShowControls
     }
 }
 
@@ -75,6 +78,7 @@ private struct PlayerSurface: UIViewRepresentable {
 final class PlayerContainer: UIView {
     let screen: ScreenView
     var swapFaceButtons = false
+    var alwaysShowControls = false { didSet { if alwaysShowControls != oldValue { pickController() } } }
     private let controls = ControlsView()
     private let session: EmulatorSession
     private var pad = ControlsView.Output(), touches: [EmuTouch] = []
@@ -110,7 +114,7 @@ final class PlayerContainer: UIView {
         controller?.extendedGamepad?.valueChangedHandler = nil
         controller = GCController.controllers().first { $0.extendedGamepad != nil }
         controller?.extendedGamepad?.valueChangedHandler = { [weak self] _, _ in self?.send() }
-        controls.isHidden = controller != nil
+        controls.isHidden = controller != nil && !alwaysShowControls
         if !controls.isHidden { controls.setNeedsLayout() }
         setNeedsLayout()
         send()

@@ -35,6 +35,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridging.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include
         OTHER_CFLAGS: -ffp-contract=off
+        GCC_WARN_64_TO_32_BIT_CONVERSION: "NO"
         # The interpreter relies on optimised tail calls, so the core is optimised in every configuration.
         GCC_OPTIMIZATION_LEVEL: "3"
     info:
@@ -64,7 +65,10 @@ targets:
   LanternUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - UITests
+      - path: ../guest/prebuilt/demo.nro
+        buildPhase: resources
     dependencies: [{ target: Lantern }]
     settings:
       base:

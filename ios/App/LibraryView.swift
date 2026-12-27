@@ -102,6 +102,7 @@ struct AboutView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("swapFaceButtons") private var swapFaceButtons = false
     @AppStorage("smoothScaling") private var smoothScaling = false
+    @AppStorage("alwaysShowControls") private var alwaysShowControls = false
 
     private var notices: String {
         Bundle.main.url(forResource: "THIRD_PARTY", withExtension: "md").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
@@ -116,8 +117,9 @@ struct AboutView: View {
                 }
                 Section {
                     Toggle("Swap A/B and X/Y", isOn: $swapFaceButtons)
+                    Toggle("Always show touch controls", isOn: $alwaysShowControls)
                 } header: { Text("Game controller") } footer: {
-                    Text("By default buttons match by position: the right button is A and the bottom button is B.")
+                    Text("By default buttons match by position: the right button is A and the bottom button is B. Touch controls normally hide while a controller is connected.")
                 }
                 Section("Picture") { Toggle("Smooth scaling", isOn: $smoothScaling) }
                 Section("Licences") { Text(notices).font(.caption2.monospaced()) }

@@ -8,11 +8,17 @@ final class PlayTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+    private func launch() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-alwaysShowControls", "YES"]   // the simulator can report a controller
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        return app
+    }
     private func frames(_ screen: XCUIElement) -> Int { Int(screen.value as? String ?? "") ?? 0 }
 
     func testDemoPlays() {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launch()
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
         keep("1-library")
         app.buttons["demo"].tap()
@@ -25,6 +31,7 @@ final class PlayTests: XCTestCase {
         sleep(3)
         screen.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.35)).press(forDuration: 1.5)
         keep("3-landscape")
+        XCTAssertTrue(app.buttons["A"].exists)
         let second = frames(screen)
         XCTAssertGreaterThan(first, 10, "no frames were drawn")
         XCTAssertGreaterThan(second, first + 20, "the picture stopped updating")
@@ -33,5 +40,31 @@ final class PlayTests: XCTestCase {
         XCTAssertTrue(app.buttons["Quit game"].waitForExistence(timeout: 10))
         app.buttons["Quit game"].tap()
         XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 10))
+    }
+
+    /// Opening a file adds it to the library and starts it at once.
+    func testOpeningAFilePlaysIt() throws {
+        let demo = try XCTUnwrap(Bundle(for: PlayTests.self).url(forResource: "demo", withExtension: "nro"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("My Game.nro")
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.copyItem(at: demo, to: file)
+        let app = launch()
+        XCTAssertTrue(app.buttons["demo"].waitForExistence(timeout: 30))
+        app.open(file)
+        let screen = app.descendants(matching: .any)["screen"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 30))
+        sleep(3)
+        XCTAssertGreaterThan(frames(screen), 10)
+        app.buttons["Pause"].tap()
+        XCTAssertTrue(app.buttons["Quit game"].waitForExistence(timeout: 10))
+        app.buttons["Quit game"].tap()
+        XCTAssertTrue(app.buttons["My Game.nro"].waitForExistence(timeout: 10))
+
+        // A packaged commercial game gets an explanation. Only the file signature matters here.
+        let packaged = FileManager.default.temporaryDirectory.appendingPathComponent("packaged.nro")
+        try (Data("PFS0".utf8) + Data(count: 1000)).write(to: packaged)
+        app.open(packaged)
+        XCTAssertTrue(app.alerts["Commercial games aren't supported"].waitForExistence(timeout: 10))
+        keep("4-unsupported")
     }
 }
