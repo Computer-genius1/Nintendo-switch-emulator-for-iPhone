@@ -435,7 +435,7 @@ struct MetalAccel final : Accel {
             q->last = submission;
             std::string key;
             append(key, pf); append(key, t.swizzle); append(key, layer); append(key, use.array);
-            id<MTLTexture>& v = q->views[key];
+            id<MTLTexture> __strong& v = q->views[key];
             if (!v) {
                 auto sw = [&](int i) { u32 s = t.swizzle[i]; return s >= 2 && s <= 5 ? MTLTextureSwizzle(MTLTextureSwizzleRed + (s - 2)) : s >= 6 ? MTLTextureSwizzleOne : MTLTextureSwizzleZero; };
                 v = [q->tex newTextureViewWithPixelFormat:pf textureType:shape(use) levels:NSMakeRange(0, 1) slices:NSMakeRange(layer, 1) swizzle:MTLTextureSwizzleChannelsMake(sw(0), sw(1), sw(2), sw(3))];
@@ -578,7 +578,7 @@ struct MetalAccel final : Accel {
         std::string key;
         append(key, d.sAddressMode); append(key, d.tAddressMode); append(key, d.rAddressMode); append(key, d.magFilter); append(key, d.minFilter); append(key, d.mipFilter);
         append(key, d.lodMinClamp); append(key, d.lodMaxClamp); append(key, d.compareFunction); append(key, d.borderColor);
-        id<MTLSamplerState>& r = gpu.samplers[key];
+        id<MTLSamplerState> __strong& r = gpu.samplers[key];
         if (!r) r = [gpu.dev newSamplerStateWithDescriptor:d];
         return r;
     }
@@ -608,7 +608,7 @@ struct MetalAccel final : Accel {
         return f;
     }
     id<MTLRenderPipelineState> pipeline(MTLRenderPipelineDescriptor* d, const std::string& key) {
-        id<MTLRenderPipelineState>& p = gpu.pipelines[key];
+        id<MTLRenderPipelineState> __strong& p = gpu.pipelines[key];
         if (!p) {
             NSError* e = nil;
             p = [gpu.dev newRenderPipelineStateWithDescriptor:d error:&e];
@@ -627,7 +627,7 @@ struct MetalAccel final : Accel {
         std::string key;
         append(key, test); append(key, func); append(key, write); append(key, stencil);
         if (stencil) for (const StencilSide* q : {&a, &b}) { append(key, q->fail); append(key, q->zfail); append(key, q->zpass); append(key, q->func); append(key, q->mask); append(key, q->write); }
-        id<MTLDepthStencilState>& r = gpu.depth_states[key];
+        id<MTLDepthStencilState> __strong& r = gpu.depth_states[key];
         if (r) return r;
         MTLDepthStencilDescriptor* d = [MTLDepthStencilDescriptor new];
         d.depthCompareFunction = test ? MTLCompareFunction(func & 7) : MTLCompareFunctionAlways;
