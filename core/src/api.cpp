@@ -127,16 +127,44 @@ EmuFileKind emu_identify(const char* path) {
     size_t n = fread(head, 1, sizeof head, f);
     fclose(f);
     if (n >= 0x14 && !std::memcmp(head + 0x10, "NRO0", 4)) return EMU_FILE_HOMEBREW;
-    if (!std::memcmp(head, "PFS0", 4) || !std::memcmp(head + 0x100, "HEAD", 4)) return EMU_FILE_PACKAGED_GAME;
+    if (n >= 0x104 && !std::memcmp(head + 0x100, "HEAD", 4)) return EMU_FILE_PACKAGED_GAME;
+    Package p;
+    try {
+        switch (open_package(path, p)) {
+        case PackageKind::Program: return EMU_FILE_PROGRAM;
+        case PackageKind::Encrypted: return EMU_FILE_PACKAGED_GAME;
+        case PackageKind::None: break;
+        }
+    } catch (std::exception&) {}
     return EMU_FILE_UNKNOWN;
 }
 
+/// Title and author in the first language that has them.
+static void read_names(const FileSlice& nacp, char* title, size_t tn, char* author, size_t an) {
+    char names[0x300];
+    for (u64 i = 0; i < 16; i++) {
+        if (nacp.read(i * sizeof names, names, sizeof names) != sizeof names) return;
+        names[0x1ff] = names[0x2ff] = 0;
+        if (!names[0]) continue;
+        snprintf(title, tn, "%s", names);
+        snprintf(author, an, "%s", names + 0x200);
+        return;
+    }
+}
+static long read_package_metadata(const char* path, char* title, size_t tn, char* author, size_t an, uint8_t* icon, size_t cap) {
+    Package p;
+    try { if (open_package(path, p) != PackageKind::Program) return -1; } catch (std::exception&) { return -1; }
+    read_names(p.control, title, tn, author, an);
+    if (!p.icon || p.icon.size > 4u << 20) return 0;
+    if (icon && p.icon.size <= cap && p.icon.read(0, icon, p.icon.size) != p.icon.size) return 0;
+    return long(p.icon.size);
+}
 long emu_read_metadata(const char* path, char* title, size_t tn, char* author, size_t an, uint8_t* icon, size_t cap) {
     if (tn) title[0] = 0;
     if (an) author[0] = 0;
     std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(path, "rb"), [](FILE* p) { return p ? fclose(p) : 0; });
     u8 head[0x20];
-    if (!f || fread(head, 1, sizeof head, f.get()) != sizeof head || std::memcmp(head + 0x10, "NRO0", 4)) return -1;
+    if (!f || fread(head, 1, sizeof head, f.get()) != sizeof head || std::memcmp(head + 0x10, "NRO0", 4)) return read_package_metadata(path, title, tn, author, an, icon, cap);
     u32 base;
     std::memcpy(&base, head + 0x18, 4);
     struct { char magic[4]; u32 version; u64 icon_off, icon_size, nacp_off, nacp_size; } a;

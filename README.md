@@ -16,7 +16,8 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 | Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
 | Motion controls, rumble and microphone | Yes, but not yet tried on a real iPhone |
 | Networking | Yes, including secure (HTTPS) connections. Not yet tried on a real iPhone |
-| Commercial games (NSP, XCI) | **No**. They are encrypted and need most of the console's operating system |
+| Programs in the console's own package format, unencrypted (NSP file or extracted folder) | Yes: linked modules, bundled assets, save data. Tried only with our own test program |
+| Commercial games as sold (NSP, XCI) | **No**. They are encrypted, and this emulator does not decrypt them. Much of the system software they expect is still missing too |
 
 The app says so clearly when you add something it can't run. A small original game, *Firefly Lantern*, is built in
 so that you can try it straight away.
@@ -36,6 +37,7 @@ choose your team under Signing, and run.
 ## Playing
 
 - Drag a `.nro` from Files onto the app, tap **Drop a game here** to pick one, or open one from Files with Lantern.
+- A folder with a program's extracted files works as well: its modules (`main`, `main.npdm`, ...) directly or in `exefs`, with `romfs.bin` next to them. Saves are in `SD Card/Saves`.
 - Touch controls disappear when you connect a game controller.
 - Games and the emulated SD card are in Files, under *On My iPhone › Lantern*.
 

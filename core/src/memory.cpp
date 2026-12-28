@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <new>
 #include <sys/mman.h>
+#include <unistd.h>
 
 static void* reserve(u64 size) {
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -24,6 +25,18 @@ u8* Memory::alloc_backing(u64 size) {
     u8* p = static_cast<u8*>(reserve(size));
     backings_.emplace_back(p, size);
     return p;
+}
+
+void Memory::discard(u8* host, u64 size) {
+    // Guest pages are 4 KiB, but the host's may be larger.
+    static const u64 page = u64(sysconf(_SC_PAGESIZE));
+    u8* end = host + size;
+    u8* a = reinterpret_cast<u8*>((reinterpret_cast<uintptr_t>(host) + page - 1) & ~uintptr_t(page - 1));
+    u8* b = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(end) & ~uintptr_t(page - 1));
+    if (a >= b) { std::memset(host, 0, size); return; }
+    std::memset(host, 0, size_t(a - host));
+    std::memset(b, 0, size_t(end - b));
+    if (mmap(a, size_t(b - a), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) std::memset(a, 0, size_t(b - a));
 }
 
 void Memory::split(u64 va) {

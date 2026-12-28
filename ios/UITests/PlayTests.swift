@@ -84,7 +84,7 @@ final class PlayTests: XCTestCase {
         // A packaged commercial game gets an explanation. Only the file signature matters here.
         let packaged = FileManager.default.temporaryDirectory.appendingPathComponent("packaged.nro")
         try (Data("PFS0".utf8) + Data(count: 1000)).write(to: packaged)
-        XCTAssertTrue(try openFromSystem(packaged, until: app.alerts["Commercial games aren't supported"]))
+        XCTAssertTrue(try openFromSystem(packaged, until: app.alerts["This game is encrypted"]))
         keep("4-unsupported")
     }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "kernel.h"
+#include "package.h"
 #include <array>
 #include <map>
 #include <mutex>
@@ -116,8 +117,10 @@ struct LibraryApplet {
 /// Everything making up one emulated console.
 struct System {
     System(std::string sd_dir, u64 memory_size);
-    /// Loads a homebrew NRO. Throws std::runtime_error with a user-facing message.
+    /// Loads a homebrew NRO or an unencrypted program package. Throws std::runtime_error with a user-facing message.
     void load(const std::string& path);
+    void load_homebrew(const std::string& path);
+    void load_program(Package& p);
     void run(u64 ns);
     /// Advances displays, audio and input; returns the guest time of the next event.
     u64 poll(u64 now);
@@ -128,6 +131,9 @@ struct System {
     void log(const std::string& s);
     void log_once(const std::string& s) { if (seen_.insert(s).second) log(s); }
 
+    FileSlice romfs;                           // assets of a packaged program
+    bool packaged = false;
+    char version[16] = "1.0.0";
     std::string sd_dir, rom_path, font_path, certificates_path;
     Kernel kernel;
     Display display;
@@ -170,6 +176,8 @@ private:
 };
 
 ServiceRef make_filesystem(System& sys);
+void ensure_saves(System& sys);
+ServiceRef make_game_service(System& sys, const std::string& name);         // null for other names
 ServiceRef make_audio_renderer_manager();
 ServiceRef make_applet_creator();
 ServiceRef make_network_service(System& sys, const std::string& name);      // null for other names

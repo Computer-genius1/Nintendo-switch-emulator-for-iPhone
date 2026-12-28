@@ -4,12 +4,17 @@ Usage: fuzz_nro.py path/to/emu program.nro [count] [seed]"""
 import concurrent.futures, os, random, subprocess, sys, tempfile
 emu, prog, count, seed = sys.argv[1], open(sys.argv[2], "rb").read(), int(sys.argv[3]) if len(sys.argv) > 3 else 60, int(sys.argv[4]) if len(sys.argv) > 4 else 1
 
+# In a package: its table, then the headers of its modules and of their description.
+module_heads = [0] + [k for m in (b"NSO0", b"META", b"ACI0") for k in range(len(prog)) if prog.startswith(m, k)] if prog[:4] == b"PFS0" else []
+
 def one(i):
     r = random.Random(seed * 100003 + i)
     d = bytearray(prog)
+    package = prog[:4] == b"PFS0"
+    head = r.choice(module_heads) if package else 0x10
     kind = i % 3
     if kind == 0:                       # header damage
-        for _ in range(r.randint(1, 3)): d[r.randrange(0x10, 0x40)] = r.choice([0, 1, 0x10, 0x7f, 0xff, r.randrange(256)])
+        for _ in range(r.randint(1, 3)): d[head + r.randrange(0x70 if package else 0x30)] = r.choice([0, 1, 0x10, 0x7f, 0xff, r.randrange(256)])
     elif kind == 1:                     # random code and data damage
         for _ in range(r.choice([1, 20, 400])): d[r.randrange(0x80, len(d))] = r.randrange(256)
     else:                               # truncation

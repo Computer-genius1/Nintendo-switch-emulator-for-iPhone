@@ -35,11 +35,11 @@ struct ImportError: LocalizedError {
     var errorDescription: String? { message }
 
     static let packagedGame = ImportError(
-        title: "Commercial games aren't supported",
-        message: "This is a packaged game (NSP or XCI). Those are encrypted and need the console's complete operating system, which Lantern doesn't provide. Lantern runs homebrew programs, which end in .nro.")
+        title: "This game is encrypted",
+        message: "Games from the store or a cartridge (NSP or XCI) are encrypted, and Lantern can't decrypt them. It runs homebrew programs (.nro) and packages that aren't encrypted.")
     static let unknown = ImportError(
-        title: "Not a homebrew program",
-        message: "Lantern runs homebrew programs, which end in .nro. If you downloaded a ZIP, open it in the Files app first and use the .nro file inside.")
+        title: "Not a program Lantern can run",
+        message: "Lantern runs homebrew programs, which end in .nro, and packages that aren't encrypted. If you downloaded a ZIP, open it in the Files app first and use the .nro file inside.")
     static let unreadable = ImportError(title: "Couldn't open the file", message: "The file couldn't be read. Make sure it has finished downloading, then try again.")
 }
 
@@ -61,7 +61,7 @@ final class Library: ObservableObject {
 
     func refresh() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.gamesFolder, includingPropertiesForKeys: nil)) ?? []
-        var found = files.filter { emu_identify($0.path) == EMU_FILE_HOMEBREW }.map { Game(url: $0) }
+        var found = files.filter { [EMU_FILE_HOMEBREW, EMU_FILE_PROGRAM].contains(emu_identify($0.path)) }.map { Game(url: $0) }
         found.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         if let demo = Bundle.main.url(forResource: "demo", withExtension: "nro") { found.append(Game(url: demo, isBuiltIn: true)) }
         games = found
@@ -84,7 +84,7 @@ final class Library: ObservableObject {
             let kind = emu_identify(url.path)
             outcome = Result {
                 switch kind {
-                case EMU_FILE_HOMEBREW: break
+                case EMU_FILE_HOMEBREW, EMU_FILE_PROGRAM: break
                 case EMU_FILE_PACKAGED_GAME: throw ImportError.packagedGame
                 case EMU_FILE_UNREADABLE: throw ImportError.unreadable
                 default: throw ImportError.unknown

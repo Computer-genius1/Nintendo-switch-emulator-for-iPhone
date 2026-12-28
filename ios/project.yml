@@ -63,11 +63,15 @@ targets:
             UTTypeDescription: Homebrew program
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification: { public.filename-extension: [nro] }
+          - UTTypeIdentifier: io.github.computer-genius1.lantern.nsp
+            UTTypeDescription: Packaged program
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification: { public.filename-extension: [nsp] }
         CFBundleDocumentTypes:
           - CFBundleTypeName: Homebrew program
             LSHandlerRank: Default
             CFBundleTypeRole: Viewer
-            LSItemContentTypes: [io.github.computer-genius1.lantern.nro]
+            LSItemContentTypes: [io.github.computer-genius1.lantern.nro, io.github.computer-genius1.lantern.nsp]
   MbedTLS:
     type: library.static
     platform: iOS

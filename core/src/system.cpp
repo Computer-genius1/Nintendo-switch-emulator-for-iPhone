@@ -20,15 +20,58 @@ void System::request_exit() {
 
 // ---- Program loading ----
 void System::load(const std::string& path) {
+    EmuFileKind kind = emu_identify(path.c_str());
+    if (kind == EMU_FILE_UNREADABLE) throw std::runtime_error("The file could not be opened.");
+    if (kind == EMU_FILE_HOMEBREW) return load_homebrew(path);
+    if (kind == EMU_FILE_PACKAGED_GAME)
+        throw std::runtime_error("This package is encrypted. This emulator can't decrypt games. It runs homebrew programs (.nro) and packages that aren't encrypted.");
+    Package p;
+    if (open_package(path, p) != PackageKind::Program) throw std::runtime_error("This is not a program for the emulated console.");
+    load_program(p);
+}
+
+/// Maps the modules one after the other, as the console's loader does, and starts the first.
+void System::load_program(Package& p) {
+    ProgramInfo info = read_program_info(p.files.at("main.npdm"));
+    kernel.grow_memory(0xcd400000);                    // what the console gives games
+    kernel.program_id = info.program_id;
+    kernel.system_resource = info.system_resource;
+    Memory& mem = kernel.mem;
+    u64 at = Kernel::kCodeBase, used = 0;
+    std::vector<std::string> order = {"rtld", "main"};
+    for (int i = 0; i < 10; i++) order.push_back("subsdk" + std::to_string(i));
+    order.push_back("sdk");
+    for (auto& name : order) {
+        auto f = p.files.find(name);
+        if (f == p.files.end()) continue;
+        Module m = read_module(f->second);
+        auto pages = [](u64 n) { return (n + 0xfff) & ~0xfffull; };
+        u64 total = std::max(pages(m.image.size()), pages(u64(m.data.offset) + m.data.size + m.bss));
+        if (at + total > Kernel::kStackRegion - 0x1000) throw std::runtime_error("The program needs too much memory.");
+        u8* host = mem.alloc_backing(total);
+        std::memcpy(host, m.image.data(), m.image.size());
+        mem.map(at, pages(m.text.size), host, Memory::CodeStatic, Memory::RX);
+        if (m.ro.size) mem.map(at + m.ro.offset, pages(m.ro.size), host + m.ro.offset, Memory::CodeStatic, Memory::R);
+        if (u64 n = pages(u64(m.data.size) + m.bss)) mem.map(at + m.data.offset, n, host + m.data.offset, Memory::CodeMutable, Memory::RW);
+        at += total; used += total;
+    }
+    u64 stack = std::max(info.stack_size, 0x4000u), top = Kernel::kStackRegion + Kernel::kStackRegionSize - 0x10000;
+    mem.map(top - stack, stack, mem.alloc_backing(stack), Memory::MappedMemory, Memory::RW);
+    kernel.used_memory = used + stack;
+    romfs = p.romfs;
+    packaged = true;
+    if (p.control) { p.control.read(0x3060, version, sizeof version); version[15] = 0; }
+    auto t = kernel.create_thread(Kernel::kCodeBase, 0, top, info.priority, info.core);
+    t->ctx.x[1] = kernel.add_handle(t);
+    kernel.start_thread(*t);
+}
+
+void System::load_homebrew(const std::string& path) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) throw std::runtime_error("The file could not be opened.");
     std::vector<u8> d;
     {
         std::unique_ptr<FILE, int (*)(FILE*)> guard(f, fclose);
-        EmuFileKind kind = emu_identify(path.c_str());
-        if (kind == EMU_FILE_PACKAGED_GAME)
-            throw std::runtime_error("This is a packaged commercial game (NSP/XCI). They are encrypted and need the console's complete operating system, which this emulator does not provide. It runs homebrew programs (.nro).");
-        if (kind != EMU_FILE_HOMEBREW) throw std::runtime_error("This is not a homebrew program (.nro).");
         u8 head[0x20];
         if (fread(head, 1, sizeof head, f) != sizeof head) throw std::runtime_error("The program is incomplete; try copying it again.");
         u32 size;

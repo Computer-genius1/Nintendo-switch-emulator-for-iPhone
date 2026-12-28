@@ -18,6 +18,11 @@ Kernel::Kernel(System& sys, u64 memory_size) : cpu(mem), sys_(sys), memory_size_
     heap_ = mem.alloc_backing(memory_size);
 }
 
+void Kernel::grow_memory(u64 size) {
+    for (; size > memory_size_; size = size / 4 * 3 & ~0x1fffffull)
+        try { heap_ = mem.alloc_backing(size); memory_size_ = size; return; } catch (std::bad_alloc&) {}
+}
+
 void Kernel::pause() { if (!paused_) { pause_time_ = now_ns(); paused_ = true; } }
 void Kernel::resume() { if (paused_) { offset_ = host_ns() - pause_time_; paused_ = false; } }
 
@@ -131,6 +136,33 @@ void Kernel::exit_thread() {
     for (auto& o : threads_) if (o->state == KThread::WaitSync) check_sync(*o);
 }
 
+/// The console runs the most urgent thread of each of its four cores at the same time. Here they take
+/// turns: every round gives each core one slice. A core without work helps out with another's threads.
+ThreadRef Kernel::pick_thread() {
+    for (int tries = 0; tries < 2; tries++) {
+        if (next_core_ == 4) { next_core_ = 0; round_++; }
+        for (; next_core_ < 4; next_core_++) {
+            size_t best = threads_.size();
+            bool own = false;
+            for (size_t i = 0; i < threads_.size(); i++) {
+                size_t k = (next_thread_ + i) % threads_.size();
+                KThread& t = *threads_[k];
+                if (t.state != KThread::Ready || t.suspended || t.round == round_) continue;
+                bool mine = t.core == next_core_;
+                if (!mine && !(t.core_mask >> next_core_ & 1)) continue;
+                if (best == threads_.size() || (mine && !own) || (mine == own && t.priority < threads_[best]->priority)) { best = k; own = mine; }
+            }
+            if (best == threads_.size()) continue;
+            // Among equals the next one in the list has its turn.
+            threads_[best]->round = round_;
+            next_thread_ = best + 1;
+            next_core_++;
+            return threads_[best];
+        }
+    }
+    return nullptr;
+}
+
 void Kernel::run(u64 ns) {
     resume();
     u64 end = now_ns() + ns;
@@ -141,11 +173,7 @@ void Kernel::run(u64 ns) {
         check_timeouts();
         std::erase_if(threads_, [&](const ThreadRef& t) { return t->state == KThread::Dead && t != current; });
 
-        ThreadRef pick;
-        for (size_t i = 0; i < threads_.size() && !pick; i++) {
-            size_t k = (next_thread_ + i) % threads_.size();
-            if (threads_[k]->state == KThread::Ready) { pick = threads_[k]; next_thread_ = k + 1; }
-        }
+        ThreadRef pick = pick_thread();
         if (!pick) {
             if (threads_.empty() || std::all_of(threads_.begin(), threads_.end(), [](auto& t) { return t->state == KThread::Dead; })) { finished = true; break; }
             u64 until = std::min(end, next_event);
@@ -201,6 +229,59 @@ Result Kernel::unmap_memory(u64 dst, u64 src, u64 size) {
     return 0;
 }
 
+/// Maps fresh memory at an address the program chose in the alias region; pages it already has there stay.
+Result Kernel::map_physical(u64 va, u64 size) {
+    if (!Memory::range_ok(va, size)) return kres::InvalidAddress;
+    if (!system_resource) return kres::InvalidState;
+    if (va < kAliasBase || va + size > kAliasBase + kAliasSize) return kres::InvalidMemoryRange;
+    if (!physical_) try { physical_ = mem.alloc_backing(kAliasSize); } catch (std::bad_alloc&) { return kres::OutOfMemory; }
+    std::vector<std::pair<u64, u64>> holes;
+    u64 need = 0;
+    for (u64 a = va; a < va + size;) {
+        auto q = mem.query(a);
+        u64 end = std::min(q.addr + q.size, va + size);
+        if (q.type == Memory::Unmapped) { holes.push_back({a, end - a}); need += end - a; }
+        else if (q.type != Memory::Heap) return kres::InvalidMemoryState;
+        a = end;
+    }
+    if (used() + need > memory_size_) return kres::OutOfMemory;
+    for (auto [a, n] : holes) mem.map(a, n, physical_ + (a - kAliasBase), Memory::Heap, Memory::RW);
+    physical_size_ += need;
+    return 0;
+}
+Result Kernel::unmap_physical(u64 va, u64 size) {
+    if (!Memory::range_ok(va, size)) return kres::InvalidAddress;
+    if (!system_resource) return kres::InvalidState;
+    if (va < kAliasBase || va + size > kAliasBase + kAliasSize) return kres::InvalidMemoryRange;
+    std::vector<std::pair<u64, u64>> parts;
+    for (u64 a = va; a < va + size;) {
+        auto q = mem.query(a);
+        u64 end = std::min(q.addr + q.size, va + size);
+        if (q.type == Memory::Heap) parts.push_back({a, end - a});
+        else if (q.type != Memory::Unmapped) return kres::InvalidMemoryState;
+        a = end;
+    }
+    for (auto [a, n] : parts) { mem.unmap(a, n); Memory::discard(physical_ + (a - kAliasBase), n); physical_size_ -= n; }
+    return 0;
+}
+
+Result Kernel::send_request(u32 handle, u64 message) {
+    auto s = get_as<KSession>(handle);
+    if (!s) return kres::InvalidHandle;
+    KThread& t = *current;
+    if (!t.ipc_since) t.ipc_since = std::max<u64>(now_ns(), 1);
+    Result r = s->request(sys_, message);
+    if (r == kRetry) {
+        cpu.st.pc -= 4;                                  // run the same call again shortly
+        u64 waited = now_ns() - t.ipc_since;
+        block(KThread::WaitService, std::clamp<u64>(waited / 16, 100000, 2000000));
+        return r;
+    }
+    t.ipc_since = t.ipc_progress = 0;
+    t.ipc_state = nullptr;
+    return r;
+}
+
 Result Kernel::get_info(u64& out, u32 id, u32, u64 sub) {
     switch (id) {
     case 0: out = 0xf; break;                         // allowed cores
@@ -208,15 +289,17 @@ Result Kernel::get_info(u64& out, u32 id, u32, u64 sub) {
     case 2: out = kAliasBase; break;       case 3: out = kAliasSize; break;
     case 4: out = kHeapBase; break;        case 5: out = kHeapRegionSize; break;
     case 6: case 21: out = memory_size_; break;
-    case 7: case 22: out = used_memory + heap_size_; break;
+    case 7: case 22: out = used(); break;
     case 8: out = 0; break;
+    case 9: out = add_handle(std::make_shared<KResourceLimit>()); break;
     case 10: out = 0; break;
     case 11: { static std::random_device rd; out = u64(rd()) << 32 | rd(); break; }
     case 12: out = 0x00200000; break;      case 13: out = Memory::kAddressSpace - 0x00200000; break;
     case 14: out = kStackRegion; break;    case 15: out = kStackRegionSize; break;
-    case 16: case 17: out = 0; break;
-    case 18: out = 0x0100000000001000ull; break;      // generic program id
-    case 20: out = 0; break;
+    case 16: out = system_resource; break;
+    case 17: out = system_resource ? std::min(system_resource, physical_size_ >> 9) : 0; break;      // its tables
+    case 18: out = program_id; break;
+    case 20: if (!exception_context_) exception_context_ = alloc_tls(); out = exception_context_; break;
     case 23: out = 1; break;
     case 25: case 0xF0000002: out = sub == ~0ull || sub < 4 ? ticks() : 0; break;
     default: return kres::InvalidEnum;
@@ -231,11 +314,12 @@ void Kernel::handle_svc(int n) {
     case 0x01: {   // SetHeapSize
         u64 size = x[1];
         if (size & 0x1fffff) return ret(kres::InvalidSize);
+        if (size > heap_size_ && size + physical_size_ > memory_size_) return ret(kres::OutOfMemory);
         if (size > memory_size_) return ret(kres::OutOfMemory);
         if (size > heap_size_) mem.map(kHeapBase + heap_size_, size - heap_size_, heap_ + heap_size_, Memory::Heap, Memory::RW);
         else if (size < heap_size_) {
             mem.unmap(kHeapBase + size, heap_size_ - size);
-            std::memset(heap_ + size, 0, heap_size_ - size);
+            Memory::discard(heap_ + size, heap_size_ - size);
         }
         heap_size_ = size;
         x[1] = kHeapBase;
@@ -371,20 +455,11 @@ void Kernel::handle_svc(int n) {
         x[1] = add_handle(s);
         return ret(0);
     }
-    case 0x21: {
-        auto s = get_as<KSession>(u32(x[0]));
-        if (!s) return ret(kres::InvalidHandle);
-        KThread& t = *current;
-        if (!t.ipc_since) t.ipc_since = std::max<u64>(now_ns(), 1);
-        Result r = s->request(sys_, t.tls);
-        if (r == kRetry) {
-            cpu.st.pc -= 4;                                  // run the same call again shortly
-            u64 waited = now_ns() - t.ipc_since;
-            return block(KThread::WaitService, std::clamp<u64>(waited / 16, 100000, 2000000));
-        }
-        t.ipc_since = t.ipc_progress = 0;
-        t.ipc_state = nullptr;
-        return ret(r);
+    case 0x21: case 0x22: {   // SendSyncRequest, SendSyncRequestWithUserBuffer(address, size, session)
+        if (n == 0x22 && (!Memory::range_ok(x[0], x[1]) || !mem.is_mapped(x[0], x[1]))) return ret(kres::InvalidAddress);
+        Result r = n == 0x21 ? send_request(u32(x[0]), current->tls) : send_request(u32(x[2]), x[0]);
+        if (r != kRetry) ret(r);
+        return;
     }
     case 0x24: x[1] = 0x51; return ret(0);
     case 0x25: { auto t = get_as<KThread>(u32(x[1])); if (!t) return ret(kres::InvalidHandle); x[1] = t->id; return ret(0); }
@@ -399,6 +474,40 @@ void Kernel::handle_svc(int n) {
     case 0x27: sys_.log("guest: " + mem.read_string(x[0], std::min<u64>(x[1], 1024))); return ret(0);
     case 0x29: { u64 v = 0; Result r = get_info(v, u32(x[1]), u32(x[2]), x[3]); x[1] = v; return ret(r); }
     case 0x2a: case 0x2b: return ret(0);
+    case 0x2c: return ret(map_physical(x[0], x[1]));
+    case 0x2d: return ret(unmap_physical(x[0], x[1]));
+    case 0x30: case 0x31: case 0x37: {   // limit, use and highest use of a resource
+        if (!get_as<KResourceLimit>(u32(x[1]))) return ret(kres::InvalidHandle);
+        static const u64 most[] = {0, 800, 900, 200, 900};
+        u32 which = u32(x[2]);
+        if (which > 4) return ret(kres::InvalidEnum);
+        u64 now = which == 0 ? used() : which == 1 ? threads_.size() : 32;
+        x[1] = n != 0x30 ? now : which == 0 ? memory_size_ : most[which];
+        return ret(0);
+    }
+    case 0x32: {   // SetThreadActivity: collectors stop other threads this way to look at their registers
+        auto t = get_as<KThread>(u32(x[0]));
+        if (!t || t == current) return ret(kres::InvalidHandle);
+        if (x[1] > 1) return ret(kres::InvalidEnum);
+        if (t->state == KThread::Dead || t->suspended == bool(x[1])) return ret(kres::InvalidState);
+        t->suspended = x[1];
+        return ret(0);
+    }
+    case 0x33: {   // GetThreadContext3
+        auto t = get_as<KThread>(u32(x[1]));
+        if (!t || t == current) return ret(kres::InvalidHandle);
+        if (!t->suspended) return ret(kres::InvalidState);
+        struct { u64 r[29], fp, lr, sp, pc; u32 pstate, pad; V128 v[32]; u32 fpcr, fpsr; u64 tpidr; } out{};
+        static_assert(sizeof out == 0x320);
+        const CpuState& s = t->ctx;
+        std::memcpy(out.r, s.x, sizeof out.r);
+        out.fp = s.x[29]; out.lr = s.x[30]; out.sp = s.sp; out.pc = s.pc; out.pstate = s.nzcv();
+        std::memcpy(out.v, s.v, sizeof out.v);
+        out.fpcr = s.fpcr; out.fpsr = s.fpsr; out.tpidr = s.tpidr;
+        mem.write_block(x[0], &out, sizeof out);
+        return ret(0);
+    }
+    case 0x36: return ret(0);   // SynchronizePreemptionState
     case 0x34: {   // WaitForAddress(address, type, value, timeout)
         u64 a = x[0];
         s32 v = mem.read<s32>(a), want = s32(x[2]);

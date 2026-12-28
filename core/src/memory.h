@@ -30,6 +30,8 @@ public:
     }
     /// Allocates zeroed host memory that lives as long as this object.
     u8* alloc_backing(u64 size);
+    /// Zeroes part of a backing and gives its memory back to the host.
+    static void discard(u8* host, u64 size);
     void map(u64 va, u64 size, u8* host, u32 type, u32 perm);
     void unmap(u64 va, u64 size);
     void protect(u64 va, u64 size, u32 perm);

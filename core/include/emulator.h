@@ -80,7 +80,8 @@ uint32_t emu_text_request(Emulator* _Nonnull e, EmuTextRequest* _Nullable out);
 /// Answers a request; NULL cancels it.
 void emu_answer_text(Emulator* _Nonnull e, uint32_t id, const char* _Nullable text);
 
-typedef enum { EMU_FILE_UNKNOWN = 0, EMU_FILE_HOMEBREW = 1, EMU_FILE_PACKAGED_GAME = 2, EMU_FILE_UNREADABLE = 3 } EmuFileKind;
+/// PROGRAM is an unencrypted package or a folder with a program's modules; PACKAGED_GAME is encrypted.
+typedef enum { EMU_FILE_UNKNOWN = 0, EMU_FILE_HOMEBREW = 1, EMU_FILE_PACKAGED_GAME = 2, EMU_FILE_UNREADABLE = 3, EMU_FILE_PROGRAM = 4 } EmuFileKind;
 /// Looks only at the first bytes of the file.
 EmuFileKind emu_identify(const char* _Nonnull path);
 

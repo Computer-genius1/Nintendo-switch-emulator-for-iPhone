@@ -1,4 +1,4 @@
-// Emulated SD card backed by a host directory. Guest paths can never leave that directory.
+// Emulated SD card and save data in host directories, and packaged assets. Guest paths can never leave their directory.
 #include "system.h"
 #include <algorithm>
 #include <filesystem>
@@ -81,14 +81,16 @@ struct Directory : Service {
 
 struct FileSystem : Service {
     System& sys;
-    explicit FileSystem(System& s) : sys(s) {}
+    std::string root;
+    bool card;
+    FileSystem(System& s, std::string r, bool sd) : sys(s), root(std::move(r)), card(sd) {}
     const char* name() const override { return "fs:IFileSystem"; }
 
     struct Path { fs::path host; std::string guest; bool rom = false, ok = false; };
     Path resolve(const std::string& p) const {
         Path r;
         if (p.empty() || p[0] != '/' || p.size() > 0x300) return r;
-        r.host = sys.sd_dir;
+        r.host = root;
         for (size_t i = 1; i <= p.size();) {
             size_t e = std::min(p.find('/', i), p.size());
             std::string part = p.substr(i, e - i);
@@ -100,7 +102,7 @@ struct FileSystem : Service {
             std::error_code ec;
             if (fs::is_symlink(r.host, ec)) return r;   // never follow links out of the card
         }
-        r.rom = r.guest == "/program.nro";   // the running program, so that it can read its own assets
+        r.rom = card && !sys.packaged && r.guest == "/program.nro";   // the running program, so that it can read its own assets
         if (r.rom) r.host = sys.rom_path;
         r.ok = true;
         return r;
@@ -184,15 +186,104 @@ struct FileSystem : Service {
         return unknown_command(c, name());
     }
 };
+
+/// The program's assets: one large image that it reads piece by piece.
+struct Storage : Service {
+    FileSlice f;
+    explicit Storage(FileSlice s) : f(std::move(s)) {}
+    const char* name() const override { return "fs:IStorage"; }
+    Result handle(IpcContext& c) override {
+        switch (c.command) {
+        case 0: {
+            s64 off = c.arg<s64>(0), len = c.arg<s64>(8);
+            if (off < 0 || len < 0 || u64(off) > f.size || u64(len) > f.size - u64(off)) return kBadOffset;
+            u64 n = c.out_bufs.empty() ? 0 : std::min<u64>(u64(len), c.out_bufs[0].size);
+            std::vector<u8> tmp(std::min<u64>(n, 1 << 20));
+            for (u64 done = 0; done < n;) {
+                u64 got = f.read(u64(off) + done, tmp.data(), std::min<u64>(n - done, tmp.size()));
+                if (!got) return kIo;
+                c.sys.kernel.mem.write_block(c.out_bufs[0].addr + done, tmp.data(), got);
+                done += got;
+            }
+            return 0;
+        }
+        case 1: case 3: return kNoPermission;
+        case 2: return 0;
+        case 4: c.push<u64>(f.size); return 0;
+        }
+        return unknown_command(c, name());
+    }
+};
+
+/// What a save belongs to, as programs describe it.
+struct SaveAttribute { u64 program; std::array<u64, 2> user; u64 system_id; u8 type, rank; u16 index; u32 pad; u64 pad2[3]; };
+static_assert(sizeof(SaveAttribute) == 0x40);
+/// Saves lie next to other files on the card, so the player can copy them: Saves/<program>/<kind>.
+fs::path save_folder(System& sys, const SaveAttribute& a) {
+    static const char* kinds[] = {"system", "account", "news", "device", "temporary", "cache"};
+    if (a.type >= std::size(kinds) || (a.program && a.program != sys.kernel.program_id)) return {};
+    char id[24];
+    snprintf(id, sizeof id, "%016llx", static_cast<unsigned long long>(sys.kernel.program_id));
+    std::string kind = kinds[a.type];
+    if (a.type == 5 && a.index) kind += "-" + std::to_string(a.index);
+    return fs::path(sys.sd_dir) / "Saves" / id / kind;
+}
+Result open_save(IpcContext& c, const SaveAttribute& a, bool create) {
+    if (!c.sys.packaged) return kNotFound;            // homebrew keeps its files on the card
+    fs::path p = save_folder(c.sys, a);
+    std::error_code ec;
+    if (p.empty()) return kNotFound;
+    for (fs::path q = p; q != fs::path(c.sys.sd_dir) && q.has_relative_path(); q = q.parent_path()) if (fs::is_symlink(q, ec)) return kNotFound;
+    if (a.type == 4 && !create) { fs::remove_all(p, ec); create = true; }      // temporary: empty every time
+    if (create) fs::create_directories(p, ec);
+    if (!fs::is_directory(p, ec)) return kNotFound;
+    if (!c.command || c.command == 22) return 0;
+    c.out_objects.push_back(std::make_shared<FileSystem>(c.sys, p.string(), false));
+    return 0;
+}
 } // namespace
+
+/// Creates the save folders of the player and of the console, which games expect to exist.
+void ensure_saves(System& sys) {
+    std::error_code ec;
+    for (u8 type : {1, 3}) {
+        SaveAttribute a{};
+        a.type = type;
+        fs::create_directories(save_folder(sys, a), ec);
+    }
+}
 
 ServiceRef make_filesystem(System&) {
     return service("fsp-srv", [](IpcContext& c) -> Result {
         switch (c.command) {
         case 1: case 1003: case 1004: return 0;
-        case 18: c.out_objects.push_back(std::make_shared<FileSystem>(c.sys)); return 0;
+        case 18: c.out_objects.push_back(std::make_shared<FileSystem>(c.sys, c.sys.sd_dir, true)); return 0;
         case 1005: c.push<u32>(0); return 0;
-        case 51: case 52: case 53: case 200: case 202: case 203: return kNotFound;   // no saves or packaged content
+        case 22: return open_save(c, c.arg<SaveAttribute>(), true);
+        case 25: case 58: case 59: case 71: case 5: case 6: case 32: case 1002: case 1011: case 1012: return 0;
+        case 34: c.push<u64>(0); return 0;
+        case 51: case 53: {
+            auto a = c.arg<SaveAttribute>(8);
+            return open_save(c, a, c.sys.packaged && (a.type == 1 || a.type == 3));
+        }
+        case 60: case 61: case 62: case 64: case 67: case 68:       // no list of saves
+            c.out_objects.push_back(service("fs:ISaveDataInfoReader", [](IpcContext& r) -> Result { r.push<u64>(0); return 0; }));
+            return 0;
+        case 200: case 203: case 205:      // assets of the running program
+            if (!c.sys.romfs || (c.command == 205 && c.arg<u8>())) return kNotFound;
+            c.out_objects.push_back(std::make_shared<Storage>(c.sys.romfs));
+            return 0;
+        case 2: case 7: case 8: case 52: case 201: case 202: return kNotFound;   // other packaged content
+        case 400: c.out_objects.push_back(service("fs:IDeviceOperator", [](IpcContext& d) -> Result {
+            if (d.command == 0) { d.push<u8>(1); return 0; }         // the SD card is in, a game card is not
+            if (d.command == 200) { d.push<u8>(0); return 0; }
+            return unknown_command(d, "fs:IDeviceOperator");
+        })); return 0;
+        case 500: case 501: c.out_objects.push_back(service("fs:IEventNotifier", [](IpcContext& d) -> Result {
+            if (d.command) return unknown_command(d, "fs:IEventNotifier");
+            d.out_copy.push_back(std::make_shared<KEvent>());
+            return 0;
+        })); return 0;
         }
         return unknown_command(c, "fsp-srv");
     });

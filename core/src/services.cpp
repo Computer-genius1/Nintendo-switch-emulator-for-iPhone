@@ -73,10 +73,14 @@ ServiceRef app_functions() {
             std::memcpy(d.data(), &magic, 4); d[4] = 1; std::memcpy(&d[8], u.data(), 16);
             return object(c, make_applet_storage(std::move(d)));
         }
-        case 20: return value<u64>(c, 0);
+        case 20: ensure_saves(c.sys); return value<u64>(c, 0);
         case 21: return value<u64>(c, 0x53552d6e65);   // "en-US"
-        case 22: case 30: case 31: case 32: case 33: case 60: case 66: case 67: case 68: case 70: case 100: case 101: case 102: case 1000: case 72: case 80: case 90: case 131: case 170: return 0;
-        case 23: { char v[16] = "1.0.0"; for (char ch : v) c.push(ch); return 0; }
+        case 22: case 30: case 31: case 32: case 33: case 60: case 66: case 67: case 68: case 70: case 100: case 101: case 102: case 1000: case 72: case 80: case 90: case 131: case 170:
+        case 25: case 110: case 111: case 121: case 124: case 181: case 190: return 0;
+        case 26: case 28: case 35: c.push<u64>(64 << 20); c.push<u64>(16 << 20); return 0;     // save sizes: no real limit
+        case 29: c.push<u32>(0); c.push<u32>(0); c.push<u64>(0); return 0;
+        case 122: case 151: return make_result(128, 3);     // no data waiting
+        case 23: for (char ch : c.sys.version) c.push(ch); return 0;
         case 40: return value<u8>(c, 1);
         case 50: c.push<u64>(0); c.push<u64>(0); return 0;
         case 65: return value<u8>(c, 0);
@@ -212,6 +216,7 @@ Result hid(IpcContext& c) {
     }));
     case 1: case 11: case 21: case 31: case 91: case 103: case 104: case 109:    // activate a device
     case 67: case 69: case 70: case 72: case 79: case 81: case 204: case 207: case 100: case 102: case 107: case 120: case 122: case 123: case 124: case 125: case 126: case 128: case 131:
+    case 58: case 59: case 61: case 63: case 65: case 130: case 132: case 133: case 134: case 135: case 209: case 210: case 212: case 300: case 301: case 302: case 522: case 525: case 1000:
     case 303: case 304: case 305: case 306: case 307: case 309: case 310: return 0;
     case 101: return value<u32>(c, 0x1f);
     case 106: c.out_copy.push_back(std::make_shared<KEvent>()); return 0;
@@ -219,7 +224,9 @@ Result hid(IpcContext& c) {
     case 121: return value<u64>(c, 0);
     case 200: c.push<u32>(1); c.push<u32>(c.arg<u32>() >> 16 & 1 ? 2 : 1); return 0;
     case 66: { std::lock_guard lock(c.sys.host_lock); c.sys.motion_wanted = true; return 0; }
-    case 68: case 205: return value<u8>(c, 1);
+    case 68: case 205: case 211: return value<u8>(c, 1);
+    case 129: return value<u32>(c, 0);
+    case 1001: return value<u64>(c, 2);
     case 71: c.push<float>(0.03f); c.push<float>(0.4f); return 0;
     case 80: return value<u32>(c, 1);
     case 82: {
@@ -601,6 +608,14 @@ Result profile(IpcContext& c) {
 Result account(IpcContext& c) {
     switch (c.command) {
     case 0: return value<u32>(c, 1);
+    case 101: case 102: return object(c, service("acc:IManagerForApplication", [](IpcContext& m) -> Result {
+        if (m.command == 160 || m.command == 170) return 0;
+        return m.command <= 4 || m.command == 130 || m.command == 150 ? make_result(124, 200) : unknown_command(m, "acc:IManagerForApplication");      // no online account is linked
+    }));
+    case 110: case 111: case 99: case 160: return 0;
+    case 103: return make_result(124, 200);
+    case 131: case 141: { std::array<u64, 2> ids[8] = {user_id()}; c.write_buf(0, ids, sizeof ids); return 0; }
+    case 150: return value<u8>(c, 0);
     case 1: return value<u8>(c, c.arg<std::array<u64, 2>>() == user_id());
     case 2: case 3: { std::array<u64, 2> ids[8] = {user_id()}; c.write_buf(0, ids, sizeof ids); return 0; }
     case 4: case 51: return value(c, user_id());
@@ -685,6 +700,7 @@ ServiceRef System::open_service(const std::string& n) {
     if (n == "acc:u0" || n == "acc:u1" || n == "acc:su") return service("acc", account);
     if (n == "psm") return service("psm", power);
     if (auto net = make_network_service(*this, n)) return net;
+    if (auto game = make_game_service(*this, n)) return game;
     if (n == "hwopus") return make_opus_service();
     if (n == "pl:u" || n == "pl:s") return shared_font(*this);
     if (n == "audren:u") return make_audio_renderer_manager();

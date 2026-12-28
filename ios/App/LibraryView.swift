@@ -32,7 +32,7 @@ struct LibraryView: View {
             run { try await library.add(provider) }
             return true
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item, .folder]) { result in
             switch result {
             case .success(let url): run { try await library.add(url) }
             case .failure: failure = .unreadable
@@ -113,7 +113,7 @@ struct AboutView: View {
         NavigationStack {
             Form {
                 Section("What it runs") {
-                    Text("Homebrew programs (.nro). Ones with heavy 3D graphics can be slow. Commercial games don't work.")
+                    Text("Homebrew programs (.nro) and packaged programs that aren't encrypted (.nsp, or a folder with their extracted files). Ones with heavy 3D graphics can be slow. Games as sold are encrypted and don't work.")
                     Text("Games you add and the emulated SD card are in the Files app, under On My iPhone › Lantern.")
                 }
                 Section {
