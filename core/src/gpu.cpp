@@ -9,7 +9,7 @@
 namespace gpu {
 void RendererDelete::operator()(Renderer* r) const { delete r; }
 
-Channel::Channel(System& s) : sys(s), renderer_(new Renderer) {
+Channel::Channel(System& s) : sys(s), renderer_(new Renderer(s)) {
     for (auto& a : attr_const) { std::memset(a, 0, sizeof a); a[3] = 0x3f800000; }
     for (u32 i = 0; i < 16; i++) {
         r3d[0x286 + i * 8] = 0x6420;               // identity viewport swizzle
@@ -31,6 +31,7 @@ void Channel::submit(u64 entry) {
     for (u32 w : buf) word(w);
     run_held_draw();
 }
+void Channel::finish() { if (as) renderer_->finish(*this); }
 void Channel::hold_draw(bool indexed, u32 first, u32 count) {
     u32 prim = r3d[0x586] & 0xffff;
     auto& h = held_;
@@ -144,7 +145,7 @@ void Channel::method3d(u32 m, u32 v) {
     r3d[m] = v;
     if (m >= 0x8e4 && m < 0x8f4) {         // constant buffer data
         u64 a = u64(r3d[0x8e1] & 0xff) << 32 | r3d[0x8e2];
-        if (r3d[0x8e3] < 0x10000) as->write32(a + (r3d[0x8e3] & 0xfffc), v);
+        if (r3d[0x8e3] < 0x10000) { a += r3d[0x8e3] & 0xfffc; renderer_->access(*this, a, 4, true); as->write32(a, v); }
         r3d[0x8e3] += 4;
         return;
     }
@@ -168,7 +169,7 @@ void Channel::method3d(u32 m, u32 v) {
     case 0x674: if (condition()) renderer_->clear(*this, v); break;
     case 0x8c4: r3d[0xd00] = shadow_[0xd00] = 1; break;       // register write request: acknowledge
     case 0x6c3: semaphore(r3d); break;
-    case 0x54c: if (v == 1) samples_passed = 0; else if (v == 0x12) prims_generated = 0; else if (v == 0x10 || v == 0xb) prims_captured = 0; break;
+    case 0x54c: renderer_->counts(); if (v == 1) samples_passed = 0; else if (v == 0x12) prims_generated = 0; else if (v == 0x10 || v == 0xb) prims_captured = 0; break;
     case 0x48f: if (r3d[0x4c6] && condition()) renderer_->draw(*this, r3d[0x586] & 0xffff, 0, (v - r3d[0x4e9]) / r3d[0x4c6], false); break;     // draw what transform feedback wrote
     case 0x586:
         if (v >> 26 & 1) instance++;
@@ -196,6 +197,7 @@ bool Channel::condition() {
     u32 mode = r3d[0x556];
     if (mode == 1 || mode > 4) return true;
     if (mode == 0) return r3d[0x554] == 0 && r3d[0x555] == 0;     // "never", unless simply never configured
+    renderer_->access(*this, addr3d(0x554), 24, false);
     u32 q[6];
     as->read(addr3d(0x554), q, sizeof q);
     if (mode == 2) return q[0] || q[1];
@@ -277,8 +279,15 @@ void Channel::run_macro(u32 idx, const std::vector<u32>& params) {
     sys.log_once("graphics macro did not finish");
 }
 
+/// Size of a block linear surface; `w` in bytes.
+static u64 surface_bytes(u32 w, u32 h, u32 d, u32 bh, u32 bd) {
+    u64 rows = 8ull << bh, slices = 1ull << bd;
+    return (u64(w) + 63) / 64 * 64 * ((h + rows - 1) / rows * rows) * ((d + slices - 1) / slices * slices);
+}
+
 // ---- Semaphores and queries ----
 void Channel::write_semaphore(u64 addr, u64 payload, bool one_word) {
+    renderer_->access(*this, addr, one_word ? 4 : 16, true);
     if (one_word) { as->write32(addr, u32(payload)); return; }
     u64 v[2] = {payload, u64(u128(sys.kernel.now_ns()) * 384 / 625)};
     as->write(addr, v, sizeof v);
@@ -289,6 +298,7 @@ void Channel::semaphore(u32* r) {
     if (op == 0) write_semaphore(addr, r[0x6c2], v >> 28 & 1);
     else if (op == 2) {
         u32 sel = v >> 23 & 31;
+        if (sel == 0x02 || sel == 0x15) renderer_->counts();
         u64 value = 0;
         switch (sel) {
         case 0: value = r[0x6c2]; break;
@@ -311,10 +321,12 @@ void Channel::inline_data(u32* r, u32 m, u32 v) {
     inline_buf_.insert(inline_buf_.end(), reinterpret_cast<u8*>(&v), reinterpret_cast<u8*>(&v) + 4);
     if (inline_buf_.size() < ((r[0x6c] & 1) || lines == 1 ? total : total)) return;
     u64 dst = u64(r[0x62] & 0xff) << 32 | r[0x63];
-    if (r[0x6c] & 1)
+    if (r[0x6c] & 1) {
+        renderer_->access(*this, dst, (lines - 1) * r[0x64] + line, true);
         for (u64 y = 0; y < lines; y++) as->write(dst + y * r[0x64], &inline_buf_[y * line], line);
-    else {
+    } else {
         u32 bh = r[0x65] >> 4 & 7, bd = r[0x65] >> 8 & 7, gobs = (r[0x66] + 63) / 64;
+        renderer_->access(*this, dst, surface_bytes(r[0x66], r[0x67], std::max(r[0x68], 1u), bh, bd), true);
         for (u64 y = 0; y < lines; y++)
             for (u64 x = 0; x < line; x++)
                 as->write(dst + gob_offset(u32(x) + r[0x6a], u32(y) + r[0x6b], r[0x69], gobs, r[0x67], bh, bd), &inline_buf_[y * line + x], 1);
@@ -352,6 +364,12 @@ void Channel::copy_engine() {
                 x += c;
             }
         };
+        auto covers = [&](u32 base, u64 mem, bool pitch, u32 stride, u32 elem, bool write) {
+            if (!pitch) renderer_->access(*this, mem, surface_bytes(r[base + 1] * elem, r[base + 2], std::max(r[base + 3], r[base + 4] + 1), r[base] >> 4 & 7, r[base] >> 8 & 7), write);
+            else if (s32(stride) >= 0) renderer_->access(*this, mem, u64(stride) * (lines - 1) + u64(len) * elem, write);
+            else renderer_->sync();
+        };
+        if (lines && len) { covers(0x1ca, src, src_pitch, r[0x104], remap ? sb : 1, false); covers(0x1c3, dst, dst_pitch, r[0x105], remap ? db : 1, true); }
         for (u32 y = 0; y < lines; y++) {
             row(0x1ca, src, src_pitch, r[0x104], y, in.data(), in.size(), remap ? sb : 1, false);
             if (!remap) { row(0x1c3, dst, dst_pitch, r[0x105], y, in.data(), in.size(), 1, true); continue; }
@@ -403,6 +421,8 @@ void Channel::blit_2d() {
     bool blend = op == 2 || op == 6, premult = op == 5 || op == 6;
     float beta[4], beta1 = float(r[0xa9] >> 23 & 0xff) / 255;
     for (int i = 0; i < 4; i++) beta[i] = float(r[0xaa] >> (8 * i) & 255) / 255;
+    renderer_->access(*this, s.addr, s.l.size, false);
+    renderer_->access(*this, d.addr, d.l.size, true);
     parallel_for((dh + 31) / 32, [&](int chunk, int) {
         u8 tmp[16];
         auto src_at = [&](s32 x, s32 y) -> const u8* {

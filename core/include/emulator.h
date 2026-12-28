@@ -65,6 +65,12 @@ void emu_set_font(Emulator* _Nonnull e, const char* _Nonnull path);
 /// Whether programs may use the network; off unless set. Call before emu_load.
 void emu_allow_network(Emulator* _Nonnull e, bool allow);
 
+/// Whether 3D drawing may use the device's graphics chip; on unless turned off, and only available on Apple devices.
+/// Anything the chip can't draw is drawn in software. Call before emu_load.
+void emu_use_graphics_chip(Emulator* _Nonnull e, bool use);
+/// How many draws were done each way so far.
+void emu_draw_counts(Emulator* _Nonnull e, uint64_t* _Nonnull chip, uint64_t* _Nonnull software);
+
 /// PEM file of the certificate authorities secure connections trust. Call before emu_load.
 void emu_set_certificates(Emulator* _Nonnull e, const char* _Nonnull path);
 

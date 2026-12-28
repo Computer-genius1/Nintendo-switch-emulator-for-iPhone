@@ -76,6 +76,7 @@ class Channel {
 public:
     explicit Channel(System& s);
     void submit(u64 entry);
+    void finish();                 // after the last entry of a submission
     std::shared_ptr<AddressSpace> as;
     u32 syncpt = 0;
 

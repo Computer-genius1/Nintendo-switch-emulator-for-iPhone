@@ -1,59 +1,20 @@
 // Draw calls, clears and compute jobs. Triangles are binned into tiles that worker threads shade in parallel.
-#include "render.h"
-#include "shader.h"
+#include "accel.h"
 #include "system.h"
 #include "tess.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <mutex>
+#include <utility>
 
 namespace gpu {
+void (*check_shading)(const RasterState&, const Exec&) = nullptr;
 namespace {
 constexpr int kTile = 64;
 template <class Fn> inline void each(u64 m, Fn f) { for (; m; m &= m - 1) f(std::countr_zero(m)); }
 inline float F(u32 v) { return std::bit_cast<float>(v); }
 
-// ---- Final vertex layout, in words ----
-enum { kPos = 0, kSize = 4, kLayer = 5, kView = 6, kClip = 7, kVary = 15 };
-
-struct Surface {
-    u8* base = nullptr;
-    u32 width = 0, height = 0, layers = 1, bpp = 0, format = 0;
-    ColorFormat cf;
-    u64 layer_stride = 0;
-    std::shared_ptr<Layout> layout;
-    bool volume = false;
-    u8* row(u32 layer) const { return base + (volume ? layout->z(layer) : layer * layer_stride); }
-};
-struct Rect { s32 x0, y0, x1, y1; void clip(s32 a, s32 b, s32 c, s32 d) { x0 = std::max(x0, a); y0 = std::max(y0, b); x1 = std::min(x1, c); y1 = std::min(y1, d); } };
-
-struct BlendState { bool on = false; u8 eq[2] = {1, 1}; u8 src[2] = {2, 2}, dst[2] = {1, 1}; };
-struct StencilSide { u32 fail = 1, zfail = 1, zpass = 1, func = 7, ref = 0, mask = 255, write = 255; };
-struct RasterState {
-    u32 targets = 0;
-    Surface color[8];
-    u32 write_mask[8] = {};
-    BlendState blend[8];
-    float blend_color[4] = {};
-    Surface depth;
-    u32 depth_kind = 0;            // 0 none, otherwise the hardware depth format
-    bool ztest = false, zwrite = false, stest = false;
-    u32 zfunc = 7;
-    StencilSide side[2];
-    u32 alpha_func = 7;
-    float alpha_ref = 0;
-    bool alpha_test = false, alpha_to_coverage = false, logic = false;
-    u32 logic_op = 3;
-    u32 sx = 1, sy = 1, samples = 1, sample_mask = 0xffff;
-    s32 sample_x[8] = {}, sample_y[8] = {};       // 1/256 pixel
-    u8 grid_x[8] = {}, grid_y[8] = {};
-    const Program* fs = nullptr;
-    const Env* env = nullptr;
-    bool shade = false, early = false, early_write = false;
-    s8 out_reg[8][4];
-    int depth_reg = -1, mask_reg = -1;
-};
 struct Tri {
     s64 a[3], b[3], c[3];
     Rect box;
@@ -94,35 +55,6 @@ u8 blend_factor(u32 v) {
 u8 blend_equation(u32 v) { return v == 0x8006 ? 1 : v == 0x800a ? 2 : v == 0x800b ? 3 : v == 0x8007 ? 4 : v == 0x8008 ? 5 : u8(v & 7); }
 
 u32 depth_bpp(u32 f) { return f == 0x13 ? 2 : f == 0x17 ? 1 : f == 0x19 || f == 0x1d || f == 0x1e || f == 0x1f ? 8 : 4; }
-/// Converts a depth value to what the buffer can hold, as a float that compares exactly.
-inline float quantize(u32 kind, float z) {
-    switch (kind) {
-    case 0x0a: case 0x19: case 0x1e: case 0x1f: return z;
-    case 0x13: return float(u32(std::clamp(z, 0.0f, 1.0f) * 65535.0f + 0.5f));
-    }
-    return std::nearbyintf(std::clamp(z, 0.0f, 1.0f) * 16777215.0f);
-}
-inline float load_depth(u32 kind, const u8* p) {
-    u32 v = 0;
-    if (kind == 0x13) { u16 h; std::memcpy(&h, p, 2); return h; }
-    if (kind == 0x17) return 0;
-    std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: return F(v); case 0x16: case 0x1d: return float(v & 0xffffff); }
-    return float(v >> 8);
-}
-inline void store_depth(u32 kind, u8* p, float z) {
-    if (kind == 0x13) { u16 h = u16(z); std::memcpy(p, &h, 2); return; }
-    if (kind == 0x17) return;
-    u32 v;
-    std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: v = std::bit_cast<u32>(z); break; case 0x16: case 0x1d: v = (v & 0xff000000) | u32(z); break; default: v = (v & 255) | u32(z) << 8; }
-    std::memcpy(p, &v, 4);
-}
-inline u8* stencil_ptr(u32 kind, u8* p) {
-    switch (kind) { case 0x16: return p + 3; case 0x14: case 0x17: return p; case 0x19: case 0x1d: case 0x1f: return p + 4; }
-    return nullptr;
-}
-
 // ---- Per-worker shading of one tile ----
 struct TileWorker {
     Exec exec;
@@ -280,6 +212,7 @@ void TileWorker::flush() {
         }
         for (int i = 0; i < kLanes; i++) { u32 m = 0; for (u32 k = 0; k < s.samples; k++) m |= u32(cov[k] >> i & 1) << k; e.coverage[i] = m; }
         while (!e.run()) e.resume();
+        if (check_shading) check_shading(s, e);
         u64 alive = ~e.killed;
         if (s.alpha_test) {
             const u32* a = e.r[s.out_reg[0][3] >= 0 ? s.out_reg[0][3] : 255];
@@ -496,7 +429,6 @@ void fetch_attrib(const AttribSource& a, const AddressSpace& as, u32 index, u32 
     if (a.bgra) std::swap(out[0], out[2]);
 }
 struct ScreenVertex { float x, y, z, iw; const u32* v; float s, t; };
-struct PrimIndex { u32 v[3]; u32 prov; };
 } // namespace
 
 struct Renderer::Impl {
@@ -512,6 +444,8 @@ struct Renderer::Impl {
     std::vector<std::string> problems;
     Env env[5];
     std::mutex lock;
+    std::unique_ptr<Accel> accel;
+    u64 chip_draws = 0, software_draws = 0;
 
     TileWorker& worker(int i) {
         std::lock_guard l(lock);
@@ -601,7 +535,7 @@ struct Renderer::Impl {
     void run_tessellation(Channel& c, const Program* tcs, const Program& tes, const std::vector<u16>& in_slots, const std::vector<u32>& patches, u32 size, const std::vector<u16>& slots);
     void run_geometry(const Program& gs, const std::vector<u16>& in_slots, const std::vector<u32>& lists, u32 size, bool last, const std::vector<u16>& slots);
     void assemble(u32 prim, const u32* remap, const u32* seq, u32 count, bool last);
-    void raster(Channel& c, const RasterState& s, Rect area);
+    void raster(Channel& c, const RasterState& s, Rect area, size_t stride);
     void draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed, u32 instances);
     void clear(Channel& c, u32 what);
     void compute(Channel& c, const u32* r, u64 qmd);
@@ -849,10 +783,10 @@ void Renderer::Impl::assemble(u32 prim, const u32* remap, const u32* seq, u32 co
     }
 }
 
-void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area) {
+void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area, size_t stride) {
     const u32* r = c.r3d;
     const Program* fs = s.fs;
-    size_t nin = fs ? fs->inputs.size() : 0, stride = kVary;
+    size_t nin = fs ? fs->inputs.size() : 0, next = kVary;
     // Where each fragment input comes from in the vertex data.
     enum { InvW = 256, WinZ, Prim, Front, SpriteS, SpriteT, Zero };
     std::vector<u32> from(nin);
@@ -863,7 +797,7 @@ void Renderer::Impl::raster(Channel& c, const RasterState& s, Rect area) {
         if (sl == 31) from[i] = InvW; else if (sl == 30) from[i] = WinZ; else if (sl == 24) from[i] = Prim; else if (sl == 255) from[i] = Front;
         else if (sl == 184) from[i] = SpriteS; else if (sl == 185) from[i] = SpriteT; else if (sl == 25) from[i] = kLayer; else if (sl == 26) from[i] = kView;
         else if (sl == 28 || sl == 29) from[i] = Zero;
-        else from[i] = u32(stride++);
+        else from[i] = u32(next++);
     }
     bool transform = r[0x64b] & 1, last = r[0x5a1] & 1, zero_one = r[0x35f] & 1;
     u32 gc = r[0x64f] >> 11 & 7;
@@ -1187,6 +1121,17 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
         attrs.push_back(a);
     }
 
+    if (accel) {
+        bool reads = capture;
+        for (const Program* q : {vs, tcs, tes, gs}) if (q) reads |= q->reads_memory;
+        if (reads) accel->sync();
+        else for (auto& a : attrs) if (!a.constant) { if (a.host) accel->access(a.host, a.end - a.addr, false); else accel->sync(); }
+        if (indexed && !pushed) {
+            u64 a = c.addr3d(0x5f2) + (u64(first) << std::min(r[0x5f6], 2u)), n = u64(count) << std::min(r[0x5f6], 2u);
+            if (u8* p = c.as->span(a, n)) accel->access(p, n, false); else accel->sync();
+        }
+    }
+
     // Which vertices are needed, and in what order
     indices.clear();
     unique_index.clear();
@@ -1286,7 +1231,20 @@ void Renderer::Impl::draw(Channel& c, u32 prim, u32 first, u32 count, bool index
     for (u32 i = 0; i < s.targets; i++) if (s.color[i].base) area.clip(0, 0, s32(s.color[i].width / s.sx), s32(s.color[i].height / s.sy));
     if (s.depth_kind) area.clip(0, 0, s32(s.depth.width / s.sx), s32(s.depth.height / s.sy));
     if (area.x0 >= area.x1 || area.y0 >= area.y1) return;
-    raster(c, s, area);
+    if (accel) {
+        const Program& shaped = gs ? *gs : tes ? *tes : *vs;
+        bool picks = false;
+        for (u16 o : shaped.attr_out) picks |= o == 25 || o == 26;
+        if (accel->draw({c, s, env[4], prims, verts, u32(slots.size()), {area.x0, area.y0, area.x1, area.y1}, picks})) { chip_draws++; return; }
+        accel->sync();
+    }
+    software_draws++;
+    raster(c, s, area, slots.size());
+    if (accel) {
+        for (u32 i = 0; i < s.targets; i++) if (s.color[i].base) accel->access(s.color[i].base, s.color[i].bytes(), true);
+        if (s.depth.base) accel->access(s.depth.base, s.depth.bytes(), true);
+        if (s.fs && s.fs->stores) accel->sync();
+    }
 }
 
 /// Appends vertex outputs of the assembled primitives to the bound buffers. The captured words of
@@ -1356,6 +1314,8 @@ void Renderer::Impl::clear(Channel& c, u32 what) {
             float z = quantize(s.format, c.f3d(0x364));
             u8 st = u8(r[0x368]), wm = r[0x43e] & 1 ? u8(r[0x4e7]) : 255;
             u32 kind = s.format;
+            if (accel && sx * sy == 1 && layer < s.layers && accel->clear_depth(s, layer, {area.x0, area.y0, std::min(area.x1, s32(s.width)), std::min(area.y1, s32(s.height))}, what & 1, c.f3d(0x364), what & 2, st, wm)) goto color;
+            if (accel) accel->access(s.base, s.bytes(), true);
             bool has_stencil = stencil_ptr(kind, reinterpret_cast<u8*>(&st)) != nullptr;
             if ((what & 1) && (!has_stencil || ((what & 2) && wm == 255)) && s.bpp <= 4) {
                 u8 px[8] = {};
@@ -1368,14 +1328,16 @@ void Renderer::Impl::clear(Channel& c, u32 what) {
             });
         }
     }
-    u32 mask = what >> 2 & 15;
-    if (mask) {
+  color:
+    if (u32 mask = what >> 2 & 15) {
         u32 i = what >> 6 & 15;
         if (i >= (r[0x487] & 15)) return;
         Surface s = color_target(c, r[0x487] >> (4 + 3 * i) & 7);
         if (!s.base) return;
         float v[4];
         std::memcpy(v, &r[0x360], 16);
+        if (accel && sx * sy == 1 && layer < s.layers && accel->clear_color(s, layer, {area.x0, area.y0, std::min(area.x1, s32(s.width)), std::min(area.y1, s32(s.height))}, mask, v)) return;
+        if (accel) accel->access(s.base, s.bytes(), true);
         u8 px[16];
         pack_color(s.format, v, px);
         u32 bpp = s.bpp;
@@ -1387,6 +1349,7 @@ void Renderer::Impl::clear(Channel& c, u32 what) {
 }
 
 void Renderer::Impl::compute(Channel& c, const u32* r, u64 qmd) {
+    if (accel) accel->sync();
     u32 q[64];
     c.as->read(qmd, q, sizeof q);
     auto finish = [&] {
@@ -1441,8 +1404,21 @@ void Renderer::Impl::compute(Channel& c, const u32* r, u64 qmd) {
     finish();
 }
 
-Renderer::Renderer() : impl(new Impl) {}
-Renderer::~Renderer() = default;
+Renderer::Renderer(System& sys) : impl(new Impl), sys_(sys) { if (sys.accelerate) impl->accel = make_accel(sys); }
+Renderer::~Renderer() { sys_.chip_draws += impl->chip_draws; sys_.software_draws += impl->software_draws; }
+void Renderer::finish(Channel& c) {
+    if (impl->accel) { impl->accel->sync(); impl->accel->counts(); }
+    (void)c;
+    sys_.chip_draws += std::exchange(impl->chip_draws, 0);
+    sys_.software_draws += std::exchange(impl->software_draws, 0);
+}
+void Renderer::counts() { if (impl->accel) impl->accel->counts(); }
+void Renderer::access(Channel& c, u64 addr, u64 bytes, bool write) {
+    if (!impl->accel || !bytes) return;
+    if (u8* p = bytes <= 16 && (addr & 4095) + bytes <= 4096 ? c.as->ptr(addr) : c.as->span(addr, bytes)) impl->accel->access(p, bytes, write);
+    else impl->accel->sync();
+}
+void Renderer::sync() { if (impl->accel) impl->accel->sync(); }
 void Renderer::draw(Channel& c, u32 prim, u32 first, u32 count, bool indexed, const std::vector<u32>* pushed, u32 instances) { impl->draw(c, prim, first, count, indexed, pushed, instances); }
 void Renderer::clear(Channel& c, u32 what) { impl->clear(c, what); }
 void Renderer::compute(Channel& c, const u32* regs, u64 qmd) { impl->compute(c, regs, qmd); }

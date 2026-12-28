@@ -2,6 +2,7 @@
 #include "kernel.h"
 #include "package.h"
 #include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -144,6 +145,8 @@ struct System {
     std::shared_ptr<KSharedMemory> font_mem;
     std::shared_ptr<void> sockets;
     bool network_allowed = false;
+    bool accelerate = true;                    // draw with the graphics chip where possible
+    std::atomic<u64> chip_draws{0}, software_draws{0};
     std::shared_ptr<KEvent> applet_event = std::make_shared<KEvent>();
     std::deque<u32> applet_messages;
     std::shared_ptr<KSharedMemory> hid_mem, time_mem;

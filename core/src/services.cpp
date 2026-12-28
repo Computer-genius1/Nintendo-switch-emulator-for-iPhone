@@ -386,6 +386,7 @@ struct NvDriver : Service {
             if (at > list.size() || n > (list.size() - at) / 8) return 4;
             if (!ch.as) return 4;
             for (u32 i = 0; i < n; i++) { u64 e; std::memcpy(&e, &list[at + i * 8], 8); ch.submit(e); }
+            ch.finish();
             if (flags & 0x100) before += value;
             u32& now = sys.syncpts[ch.syncpt];
             if (s32(before - now) > 0) now = before;

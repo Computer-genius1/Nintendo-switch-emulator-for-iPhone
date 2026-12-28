@@ -39,14 +39,14 @@ struct Insn {
 };
 struct Program {
     std::vector<u8> code;         // copy used to notice changes
-    u64 addr = 0;
+    u64 addr = 0, serial = 0;     // `serial` is never used twice
     u32 header[20] = {};
     bool compute = false, ok = false;
     std::string problem;
     std::vector<Insn> insns;
     std::vector<TexOp> tex;
     u32 local_size = 0;
-    bool kills = false, writes_depth = false, writes_mask = false, stores = false, fine_barrier = false;
+    bool kills = false, writes_depth = false, writes_mask = false, stores = false, reads_memory = false, fine_barrier = false;
     // Fragment inputs: one plane per attribute word that is read.
     enum Interp : u8 { Unused, Flat, Perspective, Linear };
     struct Input { u16 slot; Interp mode; };
@@ -56,6 +56,12 @@ struct Program {
 };
 /// Decodes a program at a GPU address; `segment` is where the code segment starts. `header` tells whether it starts with a graphics shader header.
 std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute, u64 segment);
+
+/// Level of detail for a 2x2 quad of coordinates, or for given gradients. The first may change `c`.
+float implicit_lod(const Texture& t, float (&c)[3][4], int dims, bool cube);
+float lambda(const Texture& t, const float (&dx)[3], const float (&dy)[3], int dims);
+/// Name of the interpreter function behind an instruction.
+const char* op_name(const Insn& in);
 
 struct CbView { const u8* p = nullptr; u32 size = 0; };
 /// Resources shared by all threads of a draw or dispatch.

@@ -20,6 +20,14 @@ jobs:
         run: tests/run_guest_tests.sh build/emu && tests/run_guest_tests.sh build/asan/emu
       - name: Damaged programs
         run: python3 tests/fuzz_nro.py build/asan/emu guest/prebuilt/selftest.nro 300 ${{ github.run_number }} && python3 tests/fuzz_nro.py build/asan/emu guest/prebuilt/apptest.nsp 200 ${{ github.run_number }}
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build && cmake --build build --target emu -j 4
+      - name: Draw with the graphics chip
+        run: tests/run_metal_tests.sh build/emu
   ios:
     runs-on: macos-15
     timeout-minutes: 45

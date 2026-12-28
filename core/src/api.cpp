@@ -94,6 +94,8 @@ size_t emu_read_audio(Emulator* e, int16_t* out, size_t frames) {
 void emu_set_font(Emulator* e, const char* path) { e->sys.font_path = path; }
 void emu_set_certificates(Emulator* e, const char* path) { e->sys.certificates_path = path; }
 void emu_allow_network(Emulator* e, bool allow) { e->sys.network_allowed = allow; }
+void emu_use_graphics_chip(Emulator* e, bool use) { e->sys.accelerate = use; }
+void emu_draw_counts(Emulator* e, uint64_t* chip, uint64_t* software) { *chip = e->sys.chip_draws; *software = e->sys.software_draws; }
 uint32_t emu_text_request(Emulator* e, EmuTextRequest* out) {
     std::lock_guard lock(e->sys.host_lock);
     auto t = e->sys.text.lock();

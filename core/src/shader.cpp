@@ -902,7 +902,7 @@ OP(nop) { (void)e; (void)in; (void)m; }
 static u32 texture_handle(Exec& e, const TexOp& t, int i) {
     return t.bindless ? e.r[t.handle][i] : cbuf(e, e.env->tex_cb, t.slot * 4u);
 }
-static float lambda(const Texture& t, const float (&dx)[3], const float (&dy)[3], int dims) {
+float lambda(const Texture& t, const float (&dx)[3], const float (&dy)[3], int dims) {
     float w = t.normalized ? float(t.levels[0].w) : 1, h = t.normalized ? float(t.levels[0].h) : 1, d = t.normalized ? float(t.levels[0].d) : 1;
     float x = dx[0] * w, y = dy[0] * w, a = x * x, b = y * y;
     if (dims > 1) { x = dx[1] * h; y = dy[1] * h; a += x * x; b += y * y; }
@@ -915,6 +915,12 @@ static void cube_quad(const float (&c)[3][4], float (&out)[2][4]) {
     float ax = std::fabs(c[0][0]), ay = std::fabs(c[1][0]), az = std::fabs(c[2][0]);
     int m = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2, u = m == 0 ? 2 : 0, v = m == 1 ? 2 : 1;
     for (int i = 0; i < 4; i++) { float d = std::max(std::fabs(c[m][i]), 1e-20f) * 2; out[0][i] = c[u][i] / d; out[1][i] = c[v][i] / d; }
+}
+float implicit_lod(const Texture& t, float (&c)[3][4], int dims, bool cube) {
+    float dx[3] = {}, dy[3] = {};
+    if (cube) { float uv[2][4]; cube_quad(c, uv); std::memcpy(c, uv, sizeof uv); dims = 2; }
+    for (int k = 0; k < dims; k++) { dx[k] = c[k][1] - c[k][0]; dy[k] = c[k][2] - c[k][0]; }
+    return lambda(t, dx, dy, dims);
 }
 OP(tex) {
     const TexOp& t = e.prog->tex[in.f];
@@ -961,13 +967,9 @@ OP(tex) {
         if (implicit && tx->ok) {
             if (lod_quad != i / 4 || t.bindless) {
                 lod_quad = i / 4;
-                int q = i & ~3;
-                float c[3][4], dx[3] = {}, dy[3] = {};
-                int dims = t.cube ? 2 : t.dims;
-                for (int k = 0; k < (t.cube ? 3 : t.dims); k++) for (int j = 0; j < 4; j++) c[k][j] = F(cr[k][q + j]);
-                if (t.cube) { float uv[2][4]; cube_quad(c, uv); std::memcpy(c, uv, sizeof uv); }
-                for (int k = 0; k < dims; k++) { dx[k] = c[k][1] - c[k][0]; dy[k] = c[k][2] - c[k][0]; }
-                quad_lod = lambda(*tx, dx, dy, dims);
+                float c[3][4];
+                for (int k = 0; k < (t.cube ? 3 : t.dims); k++) for (int j = 0; j < 4; j++) c[k][j] = F(cr[k][(i & ~3) + j]);
+                quad_lod = implicit_lod(*tx, c, t.dims, t.cube);
             }
             s.lod = quad_lod + sm->bias;
         }
@@ -1492,6 +1494,7 @@ void decode_fields(Insn& in, const Pattern& pat, Program& p) {
     }
     default: if (pat.kind >= kTex && pat.kind <= kTmmlB) decode_tex(in, pat.kind, p);
     }
+    if (pat.fn == ldg || pat.fn == ld || pat.fn == tex || pat.fn == txq || pat.fn == suld || pat.fn == atom || pat.fn == suatom) p.reads_memory = true;
     if (pat.fn == stg || pat.fn == st || pat.fn == atom || pat.fn == sust || pat.fn == suatom) p.stores = true;
 }
 void bad_instruction(Exec& e, const Insn&, u64 m) { e.active &= ~m; if (!e.uniform) return; }
@@ -1515,9 +1518,24 @@ Program::Interp header_interp(const Program& p, u32 slot) {
 }
 } // namespace
 
+const char* op_name(const Insn& in) {
+#define N(f) {f, #f}
+    static const std::unordered_map<InsnFn, const char*> names = {
+        N(bfe), N(popc), N(iadd), N(iscadd), N(imnmx), N(shr), N(flo), N(imul), N(lop), N(shl), N(dmnmx), N(fadd), N(fmnmx), N(fmul), N(dadd), N(dmul),
+        N(rro), N(mov), N(sel), N(f2f), N(f2i), N(i2f), N(i2i), N(ffma), N(fcmp), N(fset), N(fsetp), N(dset), N(dsetp), N(dfma), N(imad), N(icmp), N(iset),
+        N(isetp), N(bfi), N(xmad), N(shf), N(mufu), N(pset), N(psetp), N(nop), N(s2r), N(vote), N(fswzadd), N(ldc), N(ldl), N(lds), N(stl), N(sts), N(ldg),
+        N(stg), N(ld), N(st), N(ald), N(ast), N(al2p), N(isberd), N(ipa), N(atom), N(atoms), N(pixld), N(shfl), N(out_op), N(tex), N(txq), N(sust), N(suld),
+        N(suatom)};
+#undef N
+    auto it = names.find(in.fn);
+    return it == names.end() ? "unknown" : it->second;
+}
+
 std::unique_ptr<Program> decode_program(const AddressSpace& as, u64 addr, bool compute, u64 segment) {
     static const std::vector<Pattern> patterns = make_patterns();
+    static std::atomic<u64> serial{0};
     auto p = std::make_unique<Program>();
+    p->serial = ++serial;
     p->addr = addr;
     p->compute = compute;
     std::fill(std::begin(p->input_index), std::end(p->input_index), s16(-1));

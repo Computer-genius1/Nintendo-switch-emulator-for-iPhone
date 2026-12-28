@@ -1,0 +1,117 @@
+// Just enough of Metal's library to run generated pixel shaders as C++. Textures go back to the test program.
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+typedef uint32_t uint; typedef uint16_t ushort; typedef unsigned long ulong; typedef _Float16 half;
+#define thread
+#define constant const
+#define device
+#define fragment static
+#define vertex static
+#define PERSPECTIVE(v) (v)
+struct Request { int kind, dims, layer, comp; bool cube, compare; float c[3], ref, value, dx[2], dy[2]; int texel[3], lod; const void* texture; };   // kind: 0 sample, 1 zero level, 2 bias, 3 level, 4 gradient, 5 gather, 6 fetch, 7 lod
+struct Context {
+    float pos[4]; bool front, helper, discarded; uint lane;
+    const uint* cb[18]; const void* uniforms; const void* tex[32]; const uint* in;
+    uint out[8][4]; float depth;
+    void (*sample)(Context&, const Request&, uint* out);
+    void (*exchange)(Context&, uint value, uint (&all)[4]);        // value of every pixel in the block
+};
+extern thread_local Context* now;
+// Other pixels of the block run while one waits, so `now` has to be put back.
+static inline void exchange_now(uint v, uint (&a)[4]) { Context* c = now; c->exchange(*c, v, a); now = c; }
+static inline void sample_now(const Request& r, uint* o) { Context* c = now; c->sample(*c, r, o); now = c; }
+namespace metal {
+using std::isnan; using std::rint; using std::floor; using std::ceil; using std::trunc; using std::fabs; using std::sqrt;
+template <class T, class S> static inline T as_type(const S& s) { T t; static_assert(sizeof t == sizeof s); std::memcpy(&t, &s, sizeof t); return t; }
+static inline float fma(float a, float b, float c) {
+#ifdef __FP_FAST_FMAF
+    return __builtin_fmaf(a, b, c);
+#else
+    return a * b + c;
+#endif
+}
+template <class T> static inline T min(T a, T b) { return b < a ? b : a; }
+template <class T> static inline T max(T a, T b) { return a < b ? b : a; }
+template <class T> static inline T clamp(T v, T a, T b) { return min(max(v, a), b); }
+static inline uint clz(uint v) { return v ? uint(__builtin_clz(v)) : 32u; }
+static inline uint popcount(uint v) { return uint(__builtin_popcount(v)); }
+static inline uint reverse_bits(uint v) { return __builtin_bitreverse32(v); }
+static inline float sin(float x) { return std::sin(x); }
+static inline float cos(float x) { return std::cos(x); }
+static inline float exp2(float x) { return std::exp2(x); }
+static inline float log2(float x) { return std::log2(x); }
+static inline void discard_fragment() { now->discarded = true; }
+static inline bool simd_is_helper_thread() { return now->helper; }
+static inline uint quad_shuffle_xor(uint v, ushort k) { uint a[4]; exchange_now(v, a); return a[now->lane ^ k]; }
+static inline uint quad_broadcast(uint v, ushort k) { uint a[4]; exchange_now(v, a); return a[k]; }
+#define VECTORS(T) \
+    struct T##2 { T x, y; T##2(T a = 0) : x(a), y(a) {} T##2(T a, T b) : x(a), y(b) {} }; \
+    struct T##3 { T x, y, z; T##3(T a = 0) : x(a), y(a), z(a) {} T##3(T a, T b, T c) : x(a), y(b), z(c) {} }; \
+    struct T##4 { T x, y, z, w; T##4(T a = 0) : x(a), y(a), z(a), w(a) {} T##4(T a, T b, T c, T d) : x(a), y(b), z(c), w(d) {} };
+VECTORS(float) VECTORS(int) VECTORS(uint)
+struct sampler {};
+enum class component { x, y, z, w };
+struct level { float v; explicit level(float f) : v(f) {} };
+struct bias { float v; explicit bias(float f) : v(f) {} };
+struct gradient2d { float2 x, y; gradient2d(float2 a, float2 b) : x(a), y(b) {} };
+template <class T, int Dims, bool Cube, bool Depth> struct any_texture {
+    const void* t;
+    using V = std::conditional_t<std::is_same_v<T, uint>, uint4, float4>;
+    using Result = std::conditional_t<Depth, float, V>;
+    static void put(Request& r, float2 c) { r.c[0] = c.x; r.c[1] = c.y; }
+    static void put(Request& r, float3 c) { r.c[0] = c.x; r.c[1] = c.y; r.c[2] = c.z; }
+    static void option(Request&) {}
+    template <class... R> static void option(Request& r, level l, R... x) { r.kind = l.v == 0 && !std::signbit(l.v) && r.kind == 0 ? 1 : 3; r.value = l.v; option(r, x...); }
+    template <class... R> static void option(Request& r, bias l, R... x) { r.kind = 2; r.value = l.v; option(r, x...); }
+    template <class... R> static void option(Request& r, gradient2d g, R... x) { r.kind = 4; r.dx[0] = g.x.x; r.dx[1] = g.x.y; r.dy[0] = g.y.x; r.dy[1] = g.y.y; option(r, x...); }
+    template <class... R> static void option(Request& r, uint l, R... x) { r.layer = int(l); option(r, x...); }
+    template <class... R> static void option(Request& r, float d, R... x) { r.ref = d; option(r, x...); }
+    template <class... R> static void option(Request& r, int2, R... x) { option(r, x...); }
+    template <class... R> static void option(Request& r, component c, R... x) { r.comp = int(c); option(r, x...); }
+    template <class C, class... R> V run(int kind, C c, R... x) const {
+        Request r{};
+        r.kind = kind; r.dims = Dims; r.cube = Cube; r.texture = t;
+        put(r, c);
+        option(r, x...);
+        uint o[4];
+        sample_now(r, o);
+        V v; std::memcpy(&v, o, 16);
+        return v;
+    }
+    template <class C, class... R> Result sample(sampler, C c, R... x) const { if constexpr (Depth) return run(0, c, x...).x; else return run(0, c, x...); }
+    template <class C, class... R> V gather(sampler, C c, R... x) const { return run(5, c, x...); }
+    template <class C> float calculate_clamped_lod(sampler, C c) const { return run(7, c).x; }
+    template <class C> float calculate_unclamped_lod(sampler, C c) const { return run(7, c).y; }
+    template <class C, class... R> V compare(int kind, C c, R... x) const {
+        Request r{};
+        r.kind = kind; r.dims = Dims; r.cube = Cube; r.compare = true; r.texture = t;
+        put(r, c); option(r, x...);
+        uint o[4]; sample_now(r, o);
+        V v; std::memcpy(&v, o, 16);
+        return v;
+    }
+    template <class C, class... R> float sample_compare(sampler, C c, R... x) const { return compare(0, c, x...).x; }
+    template <class C, class... R> V gather_compare(sampler, C c, R... x) const { return compare(5, c, x...); }
+    V fetch(uint x, uint y, uint z, uint layer, uint lod) const {
+        Request r{};
+        r.kind = 6; r.dims = Dims; r.texture = t; r.texel[0] = int(x); r.texel[1] = int(y); r.texel[2] = int(z); r.layer = int(layer); r.lod = int(lod);
+        uint o[4]; sample_now(r, o);
+        V v; std::memcpy(&v, o, 16);
+        return v;
+    }
+    V read(uint2 c, uint l) const { return fetch(c.x, c.y, 0, 0, l); }
+    V read(uint2 c, uint a, uint l) const { return fetch(c.x, c.y, 0, a, l); }
+    V read(uint3 c, uint l) const { return fetch(c.x, c.y, c.z, 0, l); }
+};
+template <class T> using texture2d = any_texture<T, 2, false, false>;
+template <class T> using texture2d_array = any_texture<T, 2, false, false>;
+template <class T> using texture3d = any_texture<T, 3, false, false>;
+template <class T> using texturecube = any_texture<T, 3, true, false>;
+template <class T> using texturecube_array = any_texture<T, 3, true, false>;
+template <class T> using depth2d = any_texture<T, 2, false, true>;
+template <class T> using depth2d_array = any_texture<T, 2, false, true>;
+template <class T> using depthcube = any_texture<T, 3, true, true>;
+template <class T> using depthcube_array = any_texture<T, 3, true, true>;
+} // namespace metal
