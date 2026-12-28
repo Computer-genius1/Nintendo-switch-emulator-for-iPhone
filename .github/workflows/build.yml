@@ -32,6 +32,7 @@ jobs:
       - run: cmake -S . -B build && cmake --build build --target emu -j 4
       - name: Draw with the graphics chip
         run: tests/run_metal_tests.sh build/emu
+        timeout-minutes: 10
   ios:
     runs-on: macos-15
     timeout-minutes: 45

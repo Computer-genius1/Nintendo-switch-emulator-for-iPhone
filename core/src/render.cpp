@@ -154,7 +154,7 @@ void TileWorker::add_quad(const Tri& t, const float* pl, s32 x, s32 y, const u8*
             u8 *r0 = base + l.x[u32(x)] + l.y[u32(y)], *r1 = base + l.x[u32(x)] + l.y[u32(y) + 1];
             u4 old;
             std::memcpy(&old, r0, 8); std::memcpy(reinterpret_cast<u8*>(&old) + 8, r1, 8);
-            bool is_float = s.depth_kind == 0x0a, low = s.depth_kind == 0x16;
+            bool is_float = s.depth_kind == 0x0a, low = low_depth(s.depth_kind);
             f4 was;
             u4 now;
             if (is_float) { was = std::bit_cast<f4>(old); now = std::bit_cast<u4>(z); }

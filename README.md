@@ -48,7 +48,7 @@ choose your team under Signing, and run.
 | `core/` | The emulator in portable C++20, with a C interface in `core/include/emulator.h` |
 | `ios/` | The iPhone app (SwiftUI) |
 | `assets/` | The font given to programs that ask for the system font |
-| `guest/` | Programs that run *inside* the emulator: the demo, a system test and a GPU test, with prebuilt copies |
+| `guest/` | Programs that run *inside* the emulator: the demo, a system test, a GPU test and a timed 3D scene, with prebuilt copies |
 | `tools/emu.cpp` | Runs a program without a screen, for testing |
 | `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip, on Macs also when drawing with Metal; shaders translated to Metal are compared with the interpreter (`shadercheck`); damaged files check robustness |
 

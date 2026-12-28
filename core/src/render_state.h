@@ -60,20 +60,22 @@ inline float quantize(u32 kind, float z) {
     }
     return std::nearbyintf(std::clamp(z, 0.0f, 1.0f) * 16777215.0f);
 }
+/// Whether a 24-bit depth value sits in the low bits: X8Z24, S8Z24, V8Z24 and the X24S8 variant.
+inline bool low_depth(u32 kind) { return kind == 0x15 || kind == 0x16 || kind == 0x18 || kind == 0x1d; }
 inline float load_depth(u32 kind, const u8* p) {
     u32 v = 0;
     if (kind == 0x13) { u16 h; std::memcpy(&h, p, 2); return h; }
     if (kind == 0x17) return 0;
     std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: return std::bit_cast<float>(v); case 0x16: case 0x1d: return float(v & 0xffffff); }
-    return float(v >> 8);
+    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: return std::bit_cast<float>(v); }
+    return float(low_depth(kind) ? v & 0xffffff : v >> 8);
 }
 inline void store_depth(u32 kind, u8* p, float z) {
     if (kind == 0x13) { u16 h = u16(z); std::memcpy(p, &h, 2); return; }
     if (kind == 0x17) return;
     u32 v;
     std::memcpy(&v, p, 4);
-    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: v = std::bit_cast<u32>(z); break; case 0x16: case 0x1d: v = (v & 0xff000000) | u32(z); break; default: v = (v & 255) | u32(z) << 8; }
+    switch (kind) { case 0x0a: case 0x19: case 0x1e: case 0x1f: v = std::bit_cast<u32>(z); break; default: v = low_depth(kind) ? (v & 0xff000000) | u32(z) : (v & 255) | u32(z) << 8; }
     std::memcpy(p, &v, 4);
 }
 /// Where a depth buffer keeps its stencil value, or null.

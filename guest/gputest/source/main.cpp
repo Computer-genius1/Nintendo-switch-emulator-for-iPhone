@@ -268,6 +268,22 @@ static void test_textures() {
     GLuint ps = program(quad_vs, "uniform sampler2DShadow t; out vec4 o; void main() { o = vec4(texture(t, vec3(0.5, 0.5, 0.5)), textureGather(t, vec2(0.5), 0.5).xyz); }"); target(); quad(ps, -1, -1, 1, 1); read();
     check("shadow comparison and gather", want(3, 3, 0.5f, 1, 1, 0)); glDeleteTextures(1, &ds); glDeleteProgram(ps);
 
+    {   // depth drawn to a texture, then sampled
+        GLuint slope = program("void main() { vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = vec4(p * 2 - 1, p.x * 2 - 1, 1); }", "void main() {}");
+        GLuint show = program(quad_vs, "uniform sampler2D t; in vec2 uv; out vec4 o; void main() { o = vec4(texture(t, uv).r); }");
+        bool ok = true;
+        for (GLenum f : {GL_DEPTH_COMPONENT24, GL_DEPTH24_STENCIL8, GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT32F, GL_DEPTH32F_STENCIL8}) {
+            GLuint dt, df; glGenTextures(1, &dt); glBindTexture(GL_TEXTURE_2D, dt); glTexStorage2D(GL_TEXTURE_2D, 1, f, N, N); param(GL_TEXTURE_MIN_FILTER, GL_NEAREST); param(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glGenFramebuffers(1, &df); glBindFramebuffer(GL_FRAMEBUFFER, df);
+            glFramebufferTexture(GL_FRAMEBUFFER, f == GL_DEPTH24_STENCIL8 || f == GL_DEPTH32F_STENCIL8 ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, dt, 0); glDrawBuffer(GL_NONE);
+            glViewport(0, 0, N, N); glClearDepth(1); glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glUseProgram(slope); quad(); glDisable(GL_DEPTH_TEST);
+            target(GL_RGBA32F); quad(show, -1, -1, 1, 1); read();
+            for (int x : {0, 13, 40, 63}) ok &= want(x, 20, (float(x) + 0.5f) / N, (float(x) + 0.5f) / N, (float(x) + 0.5f) / N, (float(x) + 0.5f) / N, 1e-4f);
+            glDeleteFramebuffers(1, &df); glDeleteTextures(1, &dt);
+        }
+        check("sampling depth in every depth format", ok); glDeleteProgram(slope); glDeleteProgram(show);
+    }
+
     // Compressed blocks with hand-made contents: BC1 (red, blue end points) and BC3 alpha ramp
     static const u8 bc1[8] = {0x00, 0xf8, 0x1f, 0x00, 0xe4, 0xe4, 0xe4, 0xe4};
     GLuint bc; glGenTextures(1, &bc); glBindTexture(GL_TEXTURE_2D, bc); glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x83F1, 4, 4, 0, 8, bc1); param(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
