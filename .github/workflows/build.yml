@@ -18,6 +18,10 @@ jobs:
         run: tests/run_difftest.sh 300000 ${{ github.run_number }}
       - name: Guest programs
         run: tests/run_guest_tests.sh build/emu && tests/run_guest_tests.sh build/asan/emu
+      - name: Shaders translated for Metal
+        run: |
+          ninja -C build shadercheck && build/shadercheck guest/prebuilt/gputest.nro --ms 200000 | grep -E "SHADER|DONE" | tee shaders.txt
+          grep -Eq "SHADERS same=[0-9]{2,} different=0 untranslated=1 " shaders.txt
       - name: Damaged programs
         run: python3 tests/fuzz_nro.py build/asan/emu guest/prebuilt/selftest.nro 300 ${{ github.run_number }} && python3 tests/fuzz_nro.py build/asan/emu guest/prebuilt/apptest.nsp 200 ${{ github.run_number }}
   metal:

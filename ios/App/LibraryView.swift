@@ -103,6 +103,7 @@ struct AboutView: View {
     @AppStorage("swapFaceButtons") private var swapFaceButtons = false
     @AppStorage("smoothScaling") private var smoothScaling = false
     @AppStorage("allowNetwork") private var allowNetwork = true
+    @AppStorage("useGraphicsChip") private var useGraphicsChip = true
     @AppStorage("alwaysShowControls") private var alwaysShowControls = false
 
     private var notices: String {
@@ -122,7 +123,12 @@ struct AboutView: View {
                 } header: { Text("Game controller") } footer: {
                     Text("By default buttons match by position: the right button is A and the bottom button is B. Touch controls normally hide while a controller is connected.")
                 }
-                Section("Picture") { Toggle("Smooth scaling", isOn: $smoothScaling) }
+                Section {
+                    Toggle("Smooth scaling", isOn: $smoothScaling)
+                    Toggle("Draw 3D with the graphics chip", isOn: $useGraphicsChip)
+                } header: { Text("Picture") } footer: {
+                    Text("Turn the graphics chip off if 3D looks wrong; it is slower without. Takes effect the next time a program starts.")
+                }
                 Section {
                     Toggle("Let programs use the network", isOn: $allowNetwork)
                 } header: { Text("Network") } footer: {

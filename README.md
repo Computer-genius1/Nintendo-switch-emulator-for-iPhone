@@ -13,7 +13,7 @@ system layer, and the iPhone app. It is not based on any other emulator. It need
 | Buttons, sticks, touch, game controllers | Yes |
 | Sound (including Opus), clock, saving to the emulated SD card, bundled assets | Yes |
 | On-screen keyboard, player account, system font (no Japanese, Chinese or Korean characters) | Yes |
-| Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes, but it is drawn by the CPU, so 3D games can be slow |
+| Homebrew that uses the GPU (OpenGL, deko3d, SDL2) | Yes. Pixels are drawn by the iPhone's own graphics chip where possible; vertices, and effects not covered yet, still take the CPU, so 3D games can be slow. Not yet tried on a real iPhone |
 | Motion controls, rumble and microphone | Yes, but not yet tried on a real iPhone |
 | Networking | Yes, including secure (HTTPS) connections. Not yet tried on a real iPhone |
 | Programs in the console's own package format, unencrypted (NSP file or extracted folder) | Yes: linked modules, bundled assets, save data. Tried only with our own test program |
@@ -50,7 +50,7 @@ choose your team under Signing, and run.
 | `assets/` | The font given to programs that ask for the system font |
 | `guest/` | Programs that run *inside* the emulator: the demo, a system test and a GPU test, with prebuilt copies |
 | `tools/emu.cpp` | Runs a program without a screen, for testing |
-| `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip; damaged files check robustness |
+| `tests/` | The CPU is compared with QEMU on random instructions; guest programs check the system and the graphics chip, on Macs also when drawing with Metal; shaders translated to Metal are compared with the interpreter (`shadercheck`); damaged files check robustness |
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ && ninja -C build
