@@ -30,7 +30,7 @@ final class EmulatorSession: ObservableObject {
     }
     private var shared: Shared?
     private let condition = NSCondition()
-    private var paused = false, stopping = false
+    private var paused = false, stopping = false, asking = false      // guarded by `condition`; `asking` is for the microphone
     private let audio = AVAudioEngine()
     private let motion = MotionInput()
     private let rumble = Rumble()
@@ -62,7 +62,7 @@ final class EmulatorSession: ObservableObject {
             defer { request.deallocate() }
             while true {
                 condition.lock()
-                while let self, self.paused && !self.stopping { condition.wait() }
+                while let self, (self.paused || self.asking) && !self.stopping { condition.wait() }
                 let stop = self?.stopping ?? true
                 condition.unlock()
                 if stop { return }
@@ -81,6 +81,7 @@ final class EmulatorSession: ObservableObject {
                 if emu_wants_microphone(shared.core) != records {
                     records.toggle()
                     let wanted = records
+                    if wanted { self?.holdUntilAnswered() }
                     DispatchQueue.main.async { self?.setMicrophone(wanted) }
                 }
                 var newLow: Float = 0, newHigh: Float = 0
@@ -220,12 +221,24 @@ final class EmulatorSession: ObservableObject {
         AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
             DispatchQueue.main.async {
                 // Without permission the program hears silence. It may also have stopped recording by now.
+                defer { self?.setAsking(false) }
                 guard let self, granted, !self.stopping, let shared = self.shared, emu_wants_microphone(shared.core) else { return }
                 self.usesMicrophone = true
                 self.audio.stop()
                 self.resumeAudio()
             }
         }
+    }
+
+    /// The program stands still while iOS asks the player, so it doesn't record silence or ask something itself meanwhile.
+    private func holdUntilAnswered() {
+        if AVAudioSession.sharedInstance().recordPermission == .undetermined { setAsking(true) }
+    }
+    private func setAsking(_ value: Bool) {
+        condition.lock()
+        asking = value
+        condition.broadcast()
+        condition.unlock()
     }
 
     private func listen() {

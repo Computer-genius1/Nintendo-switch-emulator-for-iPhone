@@ -20,9 +20,11 @@ final class PlayTests: XCTestCase {
     private func openFromSystem(_ file: URL, until expected: XCUIElement) throws -> Bool {
         try file.path.write(toFile: "/tmp/lantern-open-request", atomically: true, encoding: .utf8)
         let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        let microphone = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
         let start = Date()
         while Date().timeIntervalSince(start) < 240 {
             if prompt.exists { prompt.tap() }
+            if microphone.exists { microphone.tap(); print("FRAMES allowed the microphone") }
             if expected.waitForExistence(timeout: 2) {
                 print("FRAMES file opened after \(Int(Date().timeIntervalSince(start))) s")
                 return true
