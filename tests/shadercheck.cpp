@@ -238,7 +238,13 @@ void check(const RasterState& s, const Exec& e) {
     }
 }
 struct Install {
-    Install() { check_shading = check; }
+    Install() {
+        check_shading = check;
+        // Drawing depth alone needs no pixel shader; the interpreter is not involved.
+        s8 none[8][4];
+        std::memset(none, -1, sizeof none);
+        for (u8 shape = 0; shape < 3; shape++) { MslKey k; k.shape = shape; if (!translate_fragment(nullptr, none, -1, -1, k).ok) std::printf("SHADERS depth only: not translated\n"); }
+    }
     ~Install() {
         u64 good = 0, bad = 0, refused = 0, pixels = 0;
         for (auto& [id, s] : shaders) {

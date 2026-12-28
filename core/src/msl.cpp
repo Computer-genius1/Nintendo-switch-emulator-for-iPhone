@@ -484,6 +484,7 @@ const char* const conditions[] = {"false", "((sf != of) && !zf)", "zf", "((sf !=
 
 /// Follows every path, resolving the stack of pending joins, and lays the result out as guarded blocks and loops.
 void Writer::body() {
+    if (p.insns.empty()) return;          // only depth is drawn
     struct Node { u32 pc = 0, stack = 0; int next = -1, jump = -1, preds = 0; bool leader = false; };      // -1 is the end of the program
     std::vector<Node> nodes;
     std::map<std::pair<u32, u32>, int> known;

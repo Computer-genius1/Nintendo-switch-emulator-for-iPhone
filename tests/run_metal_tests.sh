@@ -12,7 +12,7 @@ done
 grep -q "draws: chip=0" "$W/0" || { echo "the graphics chip was used although turned off"; rc=1; }
 # A game-like scene: how long it takes each way, without Apple's checks, and whether it looks the same.
 for chip in 1 0; do
-  "$E" "$P/scene.nro" --ms 200000 --chip $chip --shot "$W/scene$chip.ppm" > "$W/s" 2>&1 || rc=1
+  "$E" "$P/scene.nro" --ms 200000 --chip $chip --shot "$W/scene$chip.ppm" > "$W/s" 2>&1 || { rc=1; lldb -b -o run -k bt -- "$E" "$P/scene.nro" --ms 200000 --chip $chip 2>&1 | tail -40; }
   echo "== scene, chip $chip"; grep -v NV120 "$W/s" | cut -c1-600
 done
 python3 "$(dirname "$0")/compare_ppm.py" "$W/scene1.ppm" "$W/scene0.ppm" || { echo "the scene looks different"; rc=1; }
